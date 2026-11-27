@@ -1,0 +1,8 @@
+{
+  "appId": "com.yzf.watermarkcam",
+  "appName": "水印相机",
+  "webDir": "www",
+  "android": {
+    "webContentsDebuggingEnabled": true
+  }
+}

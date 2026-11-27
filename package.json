@@ -1,0 +1,17 @@
+{
+  "name": "watermark-camera",
+  "version": "1.0.0",
+  "private": true,
+  "description": "个人自用水印相机：拍照叠加时间、地点、自定义文字",
+  "scripts": {
+    "sync": "cap sync android",
+    "apk": "cap sync android && cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/core": "^8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3"
+  }
+}

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#000000">
+<meta name="format-detection" content="telephone=no,email=no,address=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<title>水印相机</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="viewfinder">
+
+  <!-- 取景区：只放画面与水印，控制栏不叠在上面 -->
+  <div id="stage">
+    <video id="video" autoplay playsinline muted webkit-playsinline></video>
+
+    <!-- 实时水印，与成片同一套绘制逻辑 -->
+    <canvas id="wmPreview"></canvas>
+
+    <div id="hud">
+      <div id="status" class="status hidden"></div>
+    </div>
+  </div>
+
+  <div id="controls">
+    <input id="customText" type="text" placeholder="自定义文字（可选，最多 30 字）"
+           maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div class="btn-row">
+      <button id="btnFlip" class="icon-btn" type="button" aria-label="翻转镜头">⟲</button>
+      <button id="btnShutter" class="shutter" type="button" aria-label="拍照"></button>
+      <button id="btnLocate" class="icon-btn" type="button" aria-label="重新定位">◎</button>
+    </div>
+  </div>
+
+</div>
+
+<div id="result" hidden>
+  <img id="preview" alt="拍摄结果">
+  <div class="result-actions">
+    <button id="btnRetake" class="ghost" type="button">重拍</button>
+    <button id="btnSave" class="primary" type="button">保存到相册</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<canvas id="canvas" style="display:none"></canvas>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
