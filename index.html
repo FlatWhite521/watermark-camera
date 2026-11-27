@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>水印相机</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="viewfinder">
+  <video id="video" autoplay playsinline muted></video>
+
+  <div id="hud">
+    <div id="status" class="status">正在启动相机…</div>
+  </div>
+
+  <div id="controls">
+    <input id="customText" type="text" placeholder="自定义文字（可选）" maxlength="30" autocomplete="off">
+    <div class="btn-row">
+      <button id="btnFlip" class="icon-btn" title="翻转镜头">⟲</button>
+      <button id="btnShutter" class="shutter" title="拍照"></button>
+      <button id="btnLocate" class="icon-btn" title="重新定位">◎</button>
+    </div>
+  </div>
+</div>
+
+<div id="result" hidden>
+  <img id="preview" alt="拍摄结果">
+  <div class="result-actions">
+    <button id="btnRetake" class="ghost">重拍</button>
+    <button id="btnSave" class="primary">保存到相册</button>
+  </div>
+</div>
+
+<canvas id="canvas" hidden></canvas>
+
+<script src="app.js"></script>
+</body>
+</html>
