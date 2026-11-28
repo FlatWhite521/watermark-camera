@@ -124,7 +124,7 @@ public class WatermarkNativePlugin extends Plugin {
         try {
             gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
             netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
 
         if (!gpsOn && !netOn) {
             JSObject ret = new JSObject();
@@ -146,7 +146,7 @@ public class WatermarkNativePlugin extends Plugin {
             @Override
             public void onLocationChanged(Location location) {
                 handler.removeCallbacksAndMessages(null);
-                try { lm.removeUpdates(this); } catch (Exception ignored) {}
+                try { lm.removeUpdates(this); } catch (Throwable ignored) {}
                 if (done[0]) return;
                 done[0] = true;
                 call.resolve(describe(location));
@@ -183,7 +183,7 @@ public class WatermarkNativePlugin extends Plugin {
             public void run() {
                 if (done[0]) return;
                 done[0] = true;
-                try { lm.removeUpdates(listener); } catch (Exception ignored) {}
+                try { lm.removeUpdates(listener); } catch (Throwable ignored) {}
                 Location fallback = bestLastKnown(lm, true, true);
                 if (fallback != null) {
                     call.resolve(describe(fallback));
@@ -235,7 +235,7 @@ public class WatermarkNativePlugin extends Plugin {
         byte[] data;
         try {
             data = Base64.decode(b64, Base64.DEFAULT);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             call.reject("图片数据解码失败");
             return;
         }
@@ -258,7 +258,7 @@ public class WatermarkNativePlugin extends Plugin {
                 fos.write(data);
                 fos.flush();
             } finally {
-                if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+                if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
             }
 
             Uri uri = FileProvider.getUriForFile(
@@ -279,7 +279,7 @@ public class WatermarkNativePlugin extends Plugin {
             JSObject ret = new JSObject();
             ret.put("message", "已打开分享");
             call.resolve(ret);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             call.reject(e.getMessage() == null ? "分享失败" : e.getMessage());
         }
     }
@@ -299,12 +299,11 @@ public class WatermarkNativePlugin extends Plugin {
         byte[] data;
         try {
             data = Base64.decode(b64, Base64.DEFAULT);
-        } catch (Exception e) {
-            call.reject("图片数据解码失败");
+        } catch (Throwable t) {
+            call.reject("图片数据解码失败：" + t.getMessage());
             return;
         }
 
-        String rawB64 = call.getString("rawBase64", "");
         String rawRef = call.getString("rawRef", "");
         String place = call.getString("place", "");
         String note = call.getString("note", "");
@@ -312,23 +311,43 @@ public class WatermarkNativePlugin extends Plugin {
 
         try {
             Uri uri = writeToGallery(data, name);
+            String uriStr = uri == null ? "" : uri.toString();
 
-            /* 重制时不重复存原图，直接引用已有的那一份 */
-            String rawName = rawRef == null ? "" : rawRef;
-            if (rawB64 != null && !rawB64.isEmpty()) {
-                try {
-                    rawName = saveRaw(Base64.decode(rawB64, Base64.DEFAULT), name);
-                } catch (Exception ignored) {}
+            if (!uriStr.isEmpty()) {
+                rememberPhoto(uriStr, rawRef == null ? "" : rawRef, place, note, time);
             }
 
-            if (uri != null) rememberPhoto(uri.toString(), rawName, place, note, time);
-
             JSObject ret = new JSObject();
-            ret.put("uri", uri == null ? "" : uri.toString());
+            ret.put("uri", uriStr);
             ret.put("message", "已保存到相册");
             call.resolve(ret);
-        } catch (Exception e) {
-            call.reject(e.getMessage() == null ? "保存失败" : e.getMessage());
+        } catch (Throwable t) {
+            call.reject(t.getMessage() == null ? "保存失败" : t.getMessage());
+        }
+    }
+
+    /* 原图单独存：成片已经落盘，这一步失败也不影响照片，只是不能重制 */
+    @PluginMethod
+    public void saveRaw(PluginCall call) {
+        String b64 = call.getString("base64", "");
+        String uri = call.getString("uri", "");
+        String name = call.getString("fileName", "");
+
+        if (b64.isEmpty() || uri.isEmpty() || name.isEmpty()) {
+            call.reject("参数不全");
+            return;
+        }
+
+        try {
+            byte[] data = Base64.decode(b64, Base64.DEFAULT);
+            saveRawFile(data, name);
+            attachRaw(uri, name);
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Throwable t) {
+            call.reject(t.getMessage() == null ? "原图保存失败" : t.getMessage());
         }
     }
 
@@ -354,11 +373,11 @@ public class WatermarkNativePlugin extends Plugin {
                 if (os == null) throw new Exception("无法写入相册");
                 os.write(data);
                 os.flush();
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 cr.delete(uri, null, null);
                 throw e;
             } finally {
-                if (os != null) { try { os.close(); } catch (Exception ignored) {} }
+                if (os != null) { try { os.close(); } catch (Throwable ignored) {} }
             }
 
             ContentValues done = new ContentValues();
@@ -378,7 +397,7 @@ public class WatermarkNativePlugin extends Plugin {
             fos.write(data);
             fos.flush();
         } finally {
-            if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
         }
 
         MediaScannerConnection.scanFile(
@@ -396,7 +415,7 @@ public class WatermarkNativePlugin extends Plugin {
         return dir;
     }
 
-    private String saveRaw(byte[] data, String name) throws Exception {
+    private void saveRawFile(byte[] data, String name) throws Exception {
         File dir = rawDir();
         File out = new File(dir, name);
         FileOutputStream fos = null;
@@ -405,7 +424,7 @@ public class WatermarkNativePlugin extends Plugin {
             fos.write(data);
             fos.flush();
         } finally {
-            if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
         }
 
         /* 只留最近 300 份，防止占满存储 */
@@ -419,8 +438,26 @@ public class WatermarkNativePlugin extends Plugin {
             });
             for (int i = 0; i < all.length - MAX_LIST; i++) all[i].delete();
         }
+    }
 
-        return name;
+    /* 把原图名字回填到对应照片的索引项上 */
+    private void attachRaw(String uri, String rawName) {
+        try {
+            JSONArray arr = readIndex();
+            JSONArray next = new JSONArray();
+
+            for (int i = 0; i < arr.length(); i++) {
+                Object o = arr.opt(i);
+                JSONObject ob = arr.optJSONObject(i);
+
+                if (ob != null && uri.equals(ob.optString("uri", ""))) {
+                    ob.put("raw", rawName);
+                }
+                next.put(o);
+            }
+
+            prefs().edit().putString(KEY_INDEX, next.toString()).apply();
+        } catch (Throwable ignored) {}
     }
 
     @PluginMethod
@@ -454,7 +491,7 @@ public class WatermarkNativePlugin extends Plugin {
                     JSObject ret = new JSObject();
                     ret.put("data", Base64.encodeToString(buf, Base64.NO_WRAP));
                     call.resolve(ret);
-                } catch (Exception e) {
+                } catch (Throwable e) {
                     call.reject(e.getMessage() == null ? "读取原图失败" : e.getMessage());
                 }
             }
@@ -468,9 +505,38 @@ public class WatermarkNativePlugin extends Plugin {
     }
 
     private JSONArray readIndex() {
+        SharedPreferences p = prefs();
+
+        String raw = p.getString(KEY_INDEX, null);
+
+        /* 旧版本把索引存在 "uris" 键下，先迁移过来，否则老照片在相册里会"消失" */
+        if (raw == null) {
+            String legacy = p.getString("uris", null);
+            if (legacy != null) {
+                JSONArray out = new JSONArray();
+                try {
+                    JSONArray old = new JSONArray(legacy);
+                    for (int i = 0; i < old.length(); i++) {
+                        String u = old.optString(i, "");
+                        if (u.isEmpty()) continue;
+                        JSONObject o = new JSONObject();
+                        o.put("uri", u);
+                        o.put("raw", "");
+                        o.put("place", "");
+                        o.put("note", "");
+                        o.put("time", "");
+                        out.put(o);
+                    }
+                } catch (Throwable ignored) {}
+                p.edit().putString(KEY_INDEX, out.toString()).apply();
+                return out;
+            }
+            return new JSONArray();
+        }
+
         try {
-            return new JSONArray(prefs().getString(KEY_INDEX, "[]"));
-        } catch (Exception e) {
+            return new JSONArray(raw);
+        } catch (Throwable t) {
             return new JSONArray();
         }
     }
@@ -496,7 +562,7 @@ public class WatermarkNativePlugin extends Plugin {
             }
 
             prefs().edit().putString(KEY_INDEX, next.toString()).apply();
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     /* ---------------- 内置相册 ---------------- */
@@ -542,7 +608,7 @@ public class WatermarkNativePlugin extends Plugin {
                         photos.put(item);
                         count++;
                     }
-                } catch (Exception ignored) {}
+                } catch (Throwable ignored) {}
 
                 JSObject ret = new JSObject();
                 ret.put("photos", photos);
@@ -620,10 +686,10 @@ public class WatermarkNativePlugin extends Plugin {
             bmp.recycle();
 
             return Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return null;
         } finally {
-            if (is != null) { try { is.close(); } catch (Exception ignored) {} }
+            if (is != null) { try { is.close(); } catch (Throwable ignored) {} }
         }
     }
 }

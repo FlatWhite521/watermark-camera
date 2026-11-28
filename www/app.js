@@ -823,12 +823,12 @@
     ctx.drawImage(rawCanvas, 0, 0);
     drawWatermark(ctx, sw, sh);
 
-    busy = true;
+    setBusy(true);
     Promise.all([
       canvasToJpeg(shotCanvas, JPEG_Q),
       canvasToJpeg(rawCanvas, 0.92)
     ]).then(function (res) {
-      busy = false;
+      setBusy(false);
       var blob = res[0];
       if (!blob) {
         setStatus('生成图片失败，请重试', true);
@@ -876,41 +876,87 @@
     toast('已下载');
   }
 
+  /* 关键操作加时限保护：任何一步卡住都不能把界面锁死 */
+  var busyTimer = null;
+  function setBusy(v) {
+    busy = v;
+    clearTimeout(busyTimer);
+    if (v) {
+      busyTimer = setTimeout(function () {
+        busy = false;
+        setStatus('');
+        toast('操作超时了。照片可能已经在相册里，去相册看一眼。', true);
+      }, 20000);
+    }
+  }
+
+  function closeResult() {
+    resultEl.hidden = true;
+    if (previewImg.src) {
+      URL.revokeObjectURL(previewImg.src);
+      previewImg.removeAttribute('src');
+    }
+    lastBlob = null;
+    lastRawBlob = null;
+    lastSaved = false;
+    if (!stream && editorEl.hidden) startCamera();
+  }
+
   function save() {
     if (!lastBlob || busy) return;
-    busy = true;
+    setBusy(true);
     setStatus('正在保存…');
     doSave().then(function (r) {
-      busy = false;
+      setBusy(false);
       setStatus('');
       toast((r && r.message) ? r.message : '已保存到相册');
+      closeResult();
     }).catch(function (e) {
-      busy = false;
+      setBusy(false);
       setStatus('');
       toast('保存失败：' + ((e && e.message) || '未知错误'), true);
     });
   }
 
-  /* 真正落盘。分享前也复用它，保证相册里有底 */
+  /* 真正落盘：先存成片（必须成功），原图随后单独补存（失败不影响照片） */
   function doSave(name) {
     name = name || fileName();
+    var place = placeInput.value.trim();
+    var note = noteInput.value.trim();
 
     if (isNative && Native && typeof Native.saveImage === 'function') {
-      return Promise.all([
-        blobToBase64(lastBlob),
-        lastRawBlob ? blobToBase64(lastRawBlob) : Promise.resolve('')
-      ]).then(function (arr) {
-        return Native.saveImage({ base64: arr[0], rawBase64: arr[1], fileName: name });
+      return blobToBase64(lastBlob).then(function (b64) {
+        return Native.saveImage({
+          base64: b64,
+          fileName: name,
+          place: place,
+          note: note,
+          time: String(Date.now())
+        });
       }).then(function (r) {
         lastSaved = true;
-        rememberNote(noteInput.value);
+        galleryLoaded = false;
+        rememberNote(note);
+
+        /* 原图异步补存，失败就算了，只是这张暂时不能重制 */
+        if (lastRawBlob && r && r.uri) {
+          return blobToBase64(lastRawBlob).then(function (rawB64) {
+            return Native.saveRaw({ base64: rawB64, uri: r.uri, fileName: name });
+          }).catch(function () {
+            return null;
+          }).then(function () {
+            galleryLoaded = false;
+            return r;
+          });
+        }
         return r;
       });
     }
 
     download(name);
     lastSaved = true;
-    rememberNote(noteInput.value);
+    galleryLoaded = false;
+    rememberNote(note);
     return Promise.resolve({ message: '已下载' });
   }
 
@@ -918,7 +964,7 @@
   function share() {
     if (!lastBlob || busy) return;
     var name = fileName();
-    busy = true;
+    setBusy(true);
     setStatus('准备分享…');
 
     var prep;
@@ -942,10 +988,12 @@
     }
 
     prep.then(function () {
-      busy = false;
+      setBusy(false);
       setStatus('');
+      /* 分享完也回到取景，方便接着拍 */
+      closeResult();
     }).catch(function (e) {
-      busy = false;
+      setBusy(false);
       setStatus('');
       toast('分享失败：' + ((e && e.message) || '未知错误'), true);
     });
@@ -959,8 +1007,8 @@
 
   function openGallery() {
     galleryEl.hidden = false;
-    if (galleryLoaded) return;
 
+    /* 每次都重新拉：新拍的照片才能立刻出现 */
     galleryGrid.innerHTML = '';
     galleryCount.textContent = '';
 
@@ -1120,7 +1168,7 @@
 
   function saveAsNew() {
     if (!editImg || busy) return;
-    busy = true;
+    setBusy(true);
     setStatus('正在生成…');
 
     var c = editContent();
@@ -1140,7 +1188,6 @@
     }).then(function (b64) {
       return Native.saveImage({
         base64: b64,
-        rawBase64: '',
         rawRef: editRawName,
         fileName: fileName(),
         place: c.place,
@@ -1148,13 +1195,13 @@
         time: String(c.now.getTime())
       });
     }).then(function () {
-      busy = false;
+      setBusy(false);
       setStatus('');
       closeEditor();
       galleryLoaded = false;
       toast('已存为新照片');
     }).catch(function (e) {
-      busy = false;
+      setBusy(false);
       setStatus('');
       toast('生成失败：' + ((e && e.message) || '未知错误'), true);
     });
@@ -1218,16 +1265,7 @@
   editPlace.addEventListener('input', renderEdit);
   editNote.addEventListener('input', renderEdit);
 
-  document.getElementById('btnRetake').addEventListener('click', function () {
-    resultEl.hidden = true;
-    if (previewImg.src) {
-      URL.revokeObjectURL(previewImg.src);
-      previewImg.removeAttribute('src');
-    }
-    lastBlob = null;
-    lastSaved = false;
-    if (!stream) startCamera();
-  });
+  document.getElementById('btnRetake').addEventListener('click', closeResult);
 
   document.getElementById('btnSave').addEventListener('click', save);
   document.getElementById('btnShare').addEventListener('click', share);
@@ -1292,6 +1330,35 @@
     if (!resultEl.hidden || !galleryEl.hidden || !editorEl.hidden || !stream) return;
     scheduleDraw();
   }, 1000);
+
+  /* ---------- 返回键 ---------- */
+  /* 逐层关闭，任何时候都不直接把人踢回桌面 */
+
+  var lastBackAt = 0;
+  var AppPlugin = (Cap && Cap.Plugins) ? Cap.Plugins.App : null;
+
+  if (AppPlugin && typeof AppPlugin.addListener === 'function') {
+    AppPlugin.addListener('backButton', function () {
+      if (!editorEl.hidden) { closeEditor(); return; }
+
+      if (!photoView.hidden) {
+        photoView.hidden = true;
+        photoBig.removeAttribute('src');
+        return;
+      }
+
+      if (!galleryEl.hidden) { galleryEl.hidden = true; return; }
+      if (!historyMask.hidden) { historyMask.hidden = true; return; }
+      if (!resultEl.hidden) { closeResult(); return; }
+
+      if (Date.now() - lastBackAt < 2000) {
+        if (typeof AppPlugin.exitApp === 'function') AppPlugin.exitApp();
+      } else {
+        lastBackAt = Date.now();
+        toast('再按一次退出');
+      }
+    });
+  }
 
   /* ---------- 启动 ---------- */
 
