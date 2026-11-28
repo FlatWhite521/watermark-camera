@@ -597,10 +597,6 @@ html, body {
     padding: 6px 4px;
   }
 
-  #chipAuto {
-    flex: 1 1 100%;
-  }
-
   #placeText, #noteText {
     font-size: 13.5px;
   }

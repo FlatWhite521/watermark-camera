@@ -26,6 +26,7 @@
   var chipColor = document.getElementById('chipColor');
   var chipGeo = document.getElementById('chipGeo');
   var chipAuto = document.getElementById('chipAuto');
+  var chipBrand = document.getElementById('chipBrand');
   var flashEl = document.getElementById('flash');
 
   var historyMask = document.getElementById('historyMask');
@@ -64,7 +65,8 @@
     pos: POSITIONS.indexOf(CFG.DEFAULT_POS) >= 0 ? CFG.DEFAULT_POS : 'lb',
     color: COLORS.indexOf(CFG.DEFAULT_COLOR) >= 0 ? CFG.DEFAULT_COLOR : 'white',
     geo: false,
-    autoStep: false
+    autoStep: false,
+    brand: true
   };
 
   var stream = null;
@@ -87,6 +89,7 @@
       if (POSITIONS.indexOf(s.pos) >= 0) state.pos = s.pos;
       if (COLORS.indexOf(s.color) >= 0) state.color = s.color;
       if (typeof s.auto === 'boolean') state.autoStep = s.auto;
+      if (typeof s.brand === 'boolean') state.brand = s.brand;
     } catch (e) {}
   }
 
@@ -630,7 +633,52 @@
     }
   }
 
+  /* 右下角品牌角标：竖线 + 两条横杠 + 名字 */
+  function drawBrandMark(ctx, W, H) {
+    if (!state.brand) return;
+
+    var S = Math.min(W, H);
+    var pad = Math.round(S * 0.037);
+    var fs = Math.max(9, Math.round(S * 0.020));
+    var text = '水印相机';
+
+    ctx.save();
+    ctx.font = '400 ' + fs + 'px ' + FONT;
+    var tw = ctx.measureText(text).width;
+
+    var barW = Math.max(1.5, Math.round(fs * 0.11));
+    var markH = Math.round(fs * 1.45);
+    var markW = Math.round(fs * 0.95);
+    var gap = Math.round(fs * 0.42);
+
+    var x0 = W - pad - (markW + gap + tw);
+    /* 主水印也在右下时，角标让到右上角，避免叠在一起 */
+    var topEdge = (state.pos === 'rb') ? pad : (H - pad - markH);
+    var cy = topEdge + markH / 2;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.82)';
+    ctx.fillRect(x0, topEdge, barW, markH);
+
+    var bx = x0 + barW + Math.round(fs * 0.18);
+    var bw = x0 + markW - bx;
+    var rowH = Math.max(1.5, Math.round(fs * 0.15));
+    ctx.fillRect(bx, topEdge + Math.round(markH * 0.18), bw, rowH);
+    ctx.fillRect(bx, topEdge + Math.round(markH * 0.52), Math.round(bw * 0.72), rowH);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)';
+    ctx.shadowBlur = Math.round(fs * 0.5);
+    ctx.fillText(text, x0 + markW + gap, cy);
+    ctx.restore();
+  }
+
   function drawWatermark(ctx, W, H) {
+    drawBody(ctx, W, H);
+    drawBrandMark(ctx, W, H);
+  }
+
+  function drawBody(ctx, W, H) {
     if (state.style === 'punch') {
       drawPunch(ctx, W, H);
       return;
@@ -1246,6 +1294,8 @@
     chipGeo.classList.toggle('on', state.geo);
     chipAuto.textContent = '自增 ' + (state.autoStep ? '开' : '关');
     chipAuto.classList.toggle('on', state.autoStep);
+    chipBrand.textContent = '角标 ' + (state.brand ? '开' : '关');
+    chipBrand.classList.toggle('on', state.brand);
   }
 
   function nextIn(list, cur) {
@@ -1325,6 +1375,13 @@
     } else {
       enableGeo();
     }
+  });
+
+  chipBrand.addEventListener('click', function () {
+    state.brand = !state.brand;
+    saveState();
+    updateChips();
+    scheduleDraw();
   });
 
   chipAuto.addEventListener('click', function () {
