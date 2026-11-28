@@ -545,3 +545,126 @@ html, body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---------- 横屏：控制栏移到右侧，给画面留出完整的横向空间 ---------- */
+
+@media (orientation: landscape) {
+  #viewfinder {
+    flex-direction: row;
+  }
+
+  #stage {
+    flex: 1 1 auto;
+  }
+
+  #controls {
+    flex: 0 0 auto;
+    width: 216px;
+    height: 100%;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    padding: calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 12px);
+    border-left: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  #placeText {
+    margin-bottom: 8px;
+  }
+
+  .note-row {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .note-row .field {
+    flex: 1 1 100%;
+  }
+
+  .note-row .mini-btn {
+    flex: 1 1 0;
+    height: 34px;
+    padding: 0 8px;
+  }
+
+  #chips {
+    gap: 5px;
+    margin-top: 8px;
+  }
+
+  .chip {
+    flex: 1 1 45%;
+    font-size: 11.5px;
+    padding: 6px 4px;
+  }
+
+  #chipAuto {
+    flex: 1 1 100%;
+  }
+
+  #placeText, #noteText {
+    font-size: 13.5px;
+  }
+
+  .btn-row {
+    margin-top: 10px;
+    padding: 0 4px;
+  }
+
+  .shutter {
+    width: 58px;
+    height: 58px;
+  }
+
+  .icon-btn {
+    width: 42px;
+    height: 42px;
+  }
+
+  .icon-label {
+    font-size: 11px;
+  }
+
+  #hud {
+    padding: calc(env(safe-area-inset-top) + 8px) 12px 8px;
+  }
+
+  #toast {
+    bottom: 22px;
+  }
+
+  #galleryGrid {
+    grid-template-columns: repeat(5, 1fr);
+  }
+
+  /* 横屏编辑：左预览占满高度，右列上表单下按钮 */
+  #editor {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 40%);
+    grid-template-rows: 1fr auto;
+  }
+
+  .editor-stage {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    min-height: 0;
+    padding: 8px;
+  }
+
+  .editor-form {
+    grid-column: 2;
+    grid-row: 1;
+    align-content: center;
+    padding: 8px 14px 0;
+  }
+
+  .editor-actions {
+    grid-column: 2;
+    grid-row: 2;
+    padding: 10px 14px calc(env(safe-area-inset-bottom) + 12px);
+  }
+
+  .editor-actions button {
+    padding: 11px;
+    font-size: 14px;
+  }
+}

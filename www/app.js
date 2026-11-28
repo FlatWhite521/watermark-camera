@@ -459,16 +459,19 @@
     var alignRight = (pos === 'rb' || pos === 'rt');
     var atTop = (pos === 'lt' || pos === 'rt');
 
-    var pad = Math.round(W * 0.037);
-    var barW = Math.max(3, Math.round(W * 0.0055));
-    var barGap = Math.round(W * 0.014);
+    /* 以短边为基准：横拍、竖拍的字号观感一致，横版里也不会撑得过大 */
+    var S = Math.min(W, H);
 
-    var fsTime = Math.round(W * 0.072);
-    var fsTag = Math.round(W * 0.036);
-    var fsPlace = Math.round(W * 0.031);
-    var fsDate = Math.round(W * 0.026);
-    var fsNote = Math.round(W * 0.026);
-    var fsCoord = Math.round(W * 0.021);
+    var pad = Math.round(S * 0.037);
+    var barW = Math.max(3, Math.round(S * 0.0055));
+    var barGap = Math.round(S * 0.014);
+
+    var fsTime = Math.round(S * 0.072);
+    var fsTag = Math.round(S * 0.036);
+    var fsPlace = Math.round(S * 0.031);
+    var fsDate = Math.round(S * 0.026);
+    var fsNote = Math.round(S * 0.026);
+    var fsCoord = Math.round(S * 0.021);
 
     var now = curNow();
     var timeStr = formatClock(now);
@@ -555,7 +558,7 @@
     ctx.font = '600 ' + fsTime + 'px ' + FONT;
     ctx.textBaseline = 'middle';
     ctx.shadowColor = 'rgba(0,0,0,0.7)';
-    ctx.shadowBlur = Math.round(W * 0.012);
+    ctx.shadowBlur = Math.round(S * 0.012);
     var timeX = rowLeft + tagW + gapTagTime;
     var timeCy = tagTop + tagH / 2;
     ctx.fillText(timeStr, timeX, timeCy);
@@ -569,7 +572,7 @@
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#FFFFFF';
     ctx.shadowColor = 'rgba(0,0,0,0.72)';
-    ctx.shadowBlur = Math.round(W * 0.012);
+    ctx.shadowBlur = Math.round(S * 0.012);
     for (var i = 0; i < placeLines.length; i++) {
       var pw = ctx.measureText(placeLines[i]).width;
       var px = alignRight ? (contentRight - pw) : contentLeft;
@@ -586,7 +589,7 @@
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#FFFFFF';
     ctx.shadowColor = 'rgba(0,0,0,0.7)';
-    ctx.shadowBlur = Math.round(W * 0.010);
+    ctx.shadowBlur = Math.round(S * 0.010);
     var dx = alignRight ? (contentRight - dateW) : contentLeft;
     ctx.fillText(dateStr, dx, y + rowDateH / 2);
     ctx.restore();
@@ -619,7 +622,7 @@
       ctx.textBaseline = 'middle';
       ctx.fillStyle = 'rgba(255,255,255,0.88)';
       ctx.shadowColor = 'rgba(0,0,0,0.7)';
-      ctx.shadowBlur = Math.round(W * 0.008);
+      ctx.shadowBlur = Math.round(S * 0.008);
       var cw = ctx.measureText(coord).width;
       var cxp = alignRight ? (contentRight - cw) : contentLeft;
       ctx.fillText(coord, cxp, y + rowCoordH / 2);
@@ -636,8 +639,8 @@
     var lines = buildLines();
     if (!lines.length) return;
 
-    var S = Math.max(9, Math.round(W * 0.040));
-    var pad = Math.round(W * 0.045);
+    var S = Math.max(9, Math.round(Math.min(W, H) * 0.040));
+    var pad = Math.round(S * 0.045);
     var style = state.style;
     var pos = state.pos;
     var alignRight = (pos === 'rb' || pos === 'rt');
@@ -658,8 +661,8 @@
     var maxW = 0;
     for (i = 0; i < widths.length; i++) if (widths[i] > maxW) maxW = widths[i];
 
-    var barW = Math.max(3, Math.round(W * 0.005));
-    var textGap = Math.round(W * 0.022);
+    var barW = Math.max(3, Math.round(S * 0.005));
+    var textGap = Math.round(S * 0.022);
 
     var hPad, vPad, boxW, boxH;
     if (style === 'card') {
