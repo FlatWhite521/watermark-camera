@@ -87,9 +87,9 @@ html, body {
   background: #000;
 }
 
-#customText {
+.field {
   width: 100%;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
   padding: 11px 14px;
   font-size: 15px;
   font-family: inherit;
@@ -102,11 +102,11 @@ html, body {
   user-select: text;
 }
 
-#customText::placeholder {
+.field::placeholder {
   color: rgba(255, 255, 255, 0.5);
 }
 
-#customText:focus {
+.field:focus {
   background: rgba(255, 255, 255, 0.18);
   border-color: rgba(255, 255, 255, 0.42);
 }
@@ -116,6 +116,7 @@ html, body {
   align-items: center;
   justify-content: space-between;
   padding: 0 10px;
+  margin-top: 6px;
 }
 
 .shutter {
@@ -147,6 +148,11 @@ html, body {
 
 .icon-btn:active {
   background: rgba(255, 255, 255, 0.3);
+}
+
+.icon-label {
+  font-size: 12px;
+  letter-spacing: 0.5px;
 }
 
 #result {

@@ -3,21 +3,15 @@ package com.yzf.watermarkcam;
 import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
-import android.content.Context;
-import android.location.Location;
-import android.location.LocationListener;
-import android.location.LocationManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Bundle;
 import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -30,271 +24,35 @@ import java.io.FileOutputStream;
 import java.io.OutputStream;
 
 /**
- * 原生桥：定位（不用 Google 服务）+ 写入系统相册。
- * 定位只走系统 LocationManager，国行无 GMS 的机型同样可用。
+ * 原生桥：相机权限 + 写入系统相册。
+ * 地点由用户手填，本插件不涉及任何定位能力。
  */
 @CapacitorPlugin(
     name = "WatermarkNative",
     permissions = {
-        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA }),
-        @Permission(
-            alias = "location",
-            strings = {
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
-            }
-        )
+        @Permission(alias = "camera", strings = { Manifest.permission.CAMERA })
     }
 )
 public class WatermarkNativePlugin extends Plugin {
-
-    private static final long LAST_KNOWN_MAX_AGE_MS = 5 * 60 * 1000L;
-    private static final long LOCATE_TIMEOUT_MS = 15000L;
 
     /* ---------------- 权限 ---------------- */
 
     @PluginMethod
     public void ensurePermissions(PluginCall call) {
-        if (getPermissionState("camera") == com.getcapacitor.PermissionState.GRANTED
-            && getPermissionState("location") == com.getcapacitor.PermissionState.GRANTED) {
-            call.resolve(permissionReport());
-            return;
-        }
-        requestPermissionForAliases(
-            new String[] { "camera", "location" }, call, "permissionsCallback");
-    }
-
-    @PermissionCallback
-    private void permissionsCallback(PluginCall call) {
-        call.resolve(permissionReport());
-    }
-
-    private JSObject permissionReport() {
-        JSObject ret = new JSObject();
-        ret.put("camera", getPermissionState("camera").toString());
-        ret.put("location", getPermissionState("location").toString());
-        return ret;
-    }
-
-    /* ---------------- 定位 ---------------- */
-
-    @PluginMethod
-    public void getLocation(final PluginCall call) {
-        if (getPermissionState("location") != com.getcapacitor.PermissionState.GRANTED) {
-            JSObject fail = new JSObject();
-            fail.put("message", "未授予定位权限");
-            call.resolve(fail);
-            return;
-        }
-
-        final LocationManager lm =
-            (LocationManager) getContext().getSystemService(Context.LOCATION_SERVICE);
-
-        if (lm == null) {
-            JSObject fail = new JSObject();
-            fail.put("message", "系统定位服务不可用");
-            call.resolve(fail);
-            return;
-        }
-
-        boolean gpsOn = false;
-        boolean netOn = false;
-        try {
-            gpsOn = lm.isProviderEnabled(LocationManager.GPS_PROVIDER);
-            netOn = lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
-        } catch (Exception ignored) {}
-
-        if (!gpsOn && !netOn) {
-            JSObject fail = new JSObject();
-            fail.put("message", "请打开手机的定位开关");
-            call.resolve(fail);
-            return;
-        }
-
-        // 1. 先看缓存的最近位置，5 分钟内直接复用，省电又快
-        Location cached = bestLastKnown(lm, gpsOn, netOn);
-        if (cached != null && System.currentTimeMillis() - cached.getTime() < LAST_KNOWN_MAX_AGE_MS) {
-            call.resolve(describe(cached));
-            return;
-        }
-
-        // 2. 否则发起一次实时定位，超时则退回缓存
-        final Handler handler = new Handler(Looper.getMainLooper());
-        final boolean[] done = { false };
-
-        final LocationListener listener = new LocationListener() {
-            @Override
-            public void onLocationChanged(Location location) {
-                handler.removeCallbacksAndMessages(null);
-                try {
-                    lm.removeUpdates(this);
-                } catch (Exception ignored) {}
-                if (done[0]) return;
-                done[0] = true;
-                call.resolve(describe(location));
-            }
-
-            @Override
-            public void onStatusChanged(String provider, int status, Bundle extras) {}
-
-            @Override
-            public void onProviderEnabled(String provider) {}
-
-            @Override
-            public void onProviderDisabled(String provider) {}
-        };
-
-        try {
-            if (gpsOn) {
-                lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0L, 0f, listener,
-                    Looper.getMainLooper());
-            }
-            if (netOn) {
-                lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 0L, 0f, listener,
-                    Looper.getMainLooper());
-            }
-        } catch (SecurityException e) {
-            JSObject fail = new JSObject();
-            fail.put("message", "定位权限被拒绝");
-            call.resolve(fail);
-            return;
-        }
-
-        handler.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (done[0]) return;
-                done[0] = true;
-                try {
-                    lm.removeUpdates(listener);
-                } catch (Exception ignored) {}
-                Location fallback = bestLastKnown(lm, true, true);
-                if (fallback != null) {
-                    call.resolve(describe(fallback));
-                } else {
-                    JSObject fail = new JSObject();
-                    fail.put("message", "定位超时，请到空旷处重试");
-                    call.resolve(fail);
-                }
-            }
-        }, LOCATE_TIMEOUT_MS);
-    }
-
-    private Location bestLastKnown(LocationManager lm, boolean gpsOn, boolean netOn) {
-        Location best = null;
-        try {
-            if (gpsOn) {
-                Location l = lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-                if (l != null) best = l;
-            }
-            if (netOn) {
-                Location l = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                if (l != null && (best == null || l.getTime() > best.getTime())) best = l;
-            }
-        } catch (SecurityException ignored) {}
-        return best;
-    }
-
-    private JSObject describe(Location l) {
-        JSObject ret = new JSObject();
-        ret.put("latitude", l.getLatitude());
-        ret.put("longitude", l.getLongitude());
-        ret.put("accuracy", (double) l.getAccuracy());
-        ret.put("time", l.getTime());
-        ret.put("provider", l.getProvider() == null ? "" : l.getProvider());
-        return ret;
-    }
-
-    /* ---------------- 逆地理编码 ---------------- */
-    /*
-     * 走原生 HTTP 而不是 WebView 里的 fetch：避开跨域限制，
-     * 也不受 WebView 版本差异影响。key 由 JS 侧传入。
-     */
-
-    @PluginMethod
-    public void reverseGeocode(final PluginCall call) {
-        final String key = call.getString("key", "");
-        final Double lng = call.getDouble("longitude");
-        final Double lat = call.getDouble("latitude");
-        final Integer radius = call.getInt("radius", 200);
-
-        if (key == null || key.isEmpty()) {
+        if (getPermissionState("camera") == PermissionState.GRANTED) {
             JSObject ret = new JSObject();
-            ret.put("address", "");
+            ret.put("camera", "granted");
             call.resolve(ret);
             return;
         }
-        if (lng == null || lat == null) {
-            call.reject("缺少坐标");
-            return;
-        }
+        requestPermissionForAlias("camera", call, "cameraPermissionCallback");
+    }
 
-        getBridge().execute(new Runnable() {
-            @Override
-            public void run() {
-                String address = "";
-                String error = null;
-                java.net.HttpURLConnection conn = null;
-                try {
-                    String url = "https://restapi.amap.com/v3/geocode/regeo?key="
-                        + java.net.URLEncoder.encode(key, "UTF-8")
-                        + "&location=" + lng + "," + lat
-                        + "&extensions=base&radius=" + (radius == null ? 200 : radius)
-                        + "&roadlevel=0";
-
-                    conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
-                    conn.setConnectTimeout(8000);
-                    conn.setReadTimeout(8000);
-                    conn.setRequestMethod("GET");
-
-                    int code = conn.getResponseCode();
-                    if (code != 200) {
-                        error = "地图服务返回 " + code;
-                    } else {
-                        java.io.InputStream is = conn.getInputStream();
-                        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                        byte[] buf = new byte[4096];
-                        int n;
-                        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-                        is.close();
-
-                        org.json.JSONObject json =
-                            new org.json.JSONObject(bos.toString("UTF-8"));
-
-                        if (json.optInt("status", 0) != 1) {
-                            error = json.optString("info", "地图服务拒绝请求");
-                        } else {
-                            org.json.JSONObject re = json.optJSONObject("regeocode");
-                            if (re != null) {
-                                Object addr = re.opt("formatted_address");
-                                if (addr instanceof String) {
-                                    address = (String) addr;
-                                } else if (addr instanceof org.json.JSONObject) {
-                                    org.json.JSONObject o = (org.json.JSONObject) addr;
-                                    StringBuilder sb = new StringBuilder();
-                                    String[] keys =
-                                        { "province", "city", "district", "street" };
-                                    for (String k : keys) {
-                                        String v = o.optString(k, "");
-                                        if (!v.isEmpty()) sb.append(v);
-                                    }
-                                    address = sb.toString();
-                                }
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    error = e.getMessage() == null ? "地址查询失败" : e.getMessage();
-                } finally {
-                    if (conn != null) conn.disconnect();
-                }
-
-                JSObject ret = new JSObject();
-                ret.put("address", address);
-                if (error != null) ret.put("error", error);
-                call.resolve(ret);
-            }
-        });
+    @PermissionCallback
+    private void cameraPermissionCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("camera", getPermissionState("camera").toString());
+        call.resolve(ret);
     }
 
     /* ---------------- 存相册 ---------------- */

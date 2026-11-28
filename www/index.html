@@ -27,12 +27,17 @@
   </div>
 
   <div id="controls">
-    <input id="customText" type="text" placeholder="自定义文字（可选，最多 30 字）"
+    <input id="placeText" class="field" type="text" placeholder="地点（如：沈阳航空航天大学）"
+           maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <input id="noteText" class="field" type="text" placeholder="备注（可选，最多 30 字）"
            maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
+
     <div class="btn-row">
       <button id="btnFlip" class="icon-btn" type="button" aria-label="翻转镜头">⟲</button>
       <button id="btnShutter" class="shutter" type="button" aria-label="拍照"></button>
-      <button id="btnLocate" class="icon-btn" type="button" aria-label="重新定位">◎</button>
+      <button id="btnPlace" class="icon-btn" type="button" aria-label="修改地点">
+        <span class="icon-label">地点</span>
+      </button>
     </div>
   </div>
 

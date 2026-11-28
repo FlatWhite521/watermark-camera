@@ -2,16 +2,14 @@
   'use strict';
 
   var CFG = window.WM_CONFIG || {};
-  var AMAP_KEY = String(CFG.AMAP_KEY || '').trim();
   var JPEG_Q = typeof CFG.JPEG_QUALITY === 'number' ? CFG.JPEG_QUALITY : 0.93;
-  var REFRESH_MS = CFG.LOCATION_REFRESH_MS || 60000;
-  var MOVE_M = CFG.ADDRESS_MOVE_THRESHOLD_M || 50;
 
   var video = document.getElementById('video');
   var wmCanvas = document.getElementById('wmPreview');
   var shotCanvas = document.getElementById('canvas');
   var statusEl = document.getElementById('status');
-  var customText = document.getElementById('customText');
+  var placeInput = document.getElementById('placeText');
+  var noteInput = document.getElementById('noteText');
   var resultEl = document.getElementById('result');
   var previewImg = document.getElementById('preview');
   var toastEl = document.getElementById('toast');
@@ -20,9 +18,6 @@
   var facing = 'environment';
   var lastBlob = null;
   var busy = false;
-
-  /* 坐标一律保存为 GCJ-02（高德/腾讯地图坐标系），与国内地图显示一致 */
-  var geo = { lat: null, lng: null, acc: null, address: '', addressAt: 0, pending: false };
 
   /* ---------- 平台桥接 ---------- */
 
@@ -53,51 +48,30 @@
     if (navigator.vibrate) { try { navigator.vibrate(18); } catch (e) {} }
   }
 
-  /* ---------- WGS-84 → GCJ-02 ---------- */
+  /* ---------- 输入记忆 ---------- */
+  /* 地点和备注存在本机，下次打开还是上次那份，不用重打 */
 
-  var PI = Math.PI, AXIS = 6378245.0, EE = 0.00669342162296594323;
+  var STORE_KEY = 'wm.inputs.v1';
 
-  function outOfChina(lng, lat) {
-    return !(lng > 73.66 && lng < 135.05 && lat > 3.86 && lat < 53.55);
+  function loadInputs() {
+    try {
+      var s = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+      if (s.place) placeInput.value = s.place;
+      if (s.note) noteInput.value = s.note;
+    } catch (e) {}
   }
 
-  function tLat(x, y) {
-    var r = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x));
-    r += (20.0 * Math.sin(6.0 * x * PI) + 20.0 * Math.sin(2.0 * x * PI)) * 2.0 / 3.0;
-    r += (20.0 * Math.sin(y * PI) + 40.0 * Math.sin(y / 3.0 * PI)) * 2.0 / 3.0;
-    r += (160.0 * Math.sin(y / 12.0 * PI) + 320 * Math.sin(y * PI / 30.0)) * 2.0 / 3.0;
-    return r;
-  }
-
-  function tLng(x, y) {
-    var r = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x));
-    r += (20.0 * Math.sin(6.0 * x * PI) + 20.0 * Math.sin(2.0 * x * PI)) * 2.0 / 3.0;
-    r += (20.0 * Math.sin(x * PI) + 40.0 * Math.sin(x / 3.0 * PI)) * 2.0 / 3.0;
-    r += (150.0 * Math.sin(x / 12.0 * PI) + 300.0 * Math.sin(x / 30.0 * PI)) * 2.0 / 3.0;
-    return r;
-  }
-
-  function wgs84ToGcj02(lng, lat) {
-    if (outOfChina(lng, lat)) return [lng, lat];
-    var dLat = tLat(lng - 105.0, lat - 35.0);
-    var dLng = tLng(lng - 105.0, lat - 35.0);
-    var radLat = lat / 180.0 * PI;
-    var magic = Math.sin(radLat);
-    magic = 1 - EE * magic * magic;
-    var sqrtMagic = Math.sqrt(magic);
-    dLat = (dLat * 180.0) / ((AXIS * (1 - EE)) / (magic * sqrtMagic) * PI);
-    dLng = (dLng * 180.0) / (AXIS / sqrtMagic * Math.cos(radLat) * PI);
-    return [lng + dLng, lat + dLat];
-  }
-
-  function distanceM(lat1, lng1, lat2, lng2) {
-    var R = 6371000;
-    var dLat = (lat2 - lat1) * PI / 180;
-    var dLng = (lng2 - lng1) * PI / 180;
-    var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-            Math.cos(lat1 * PI / 180) * Math.cos(lat2 * PI / 180) *
-            Math.sin(dLng / 2) * Math.sin(dLng / 2);
-    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  var saveTimer = null;
+  function saveInputsSoon() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify({
+          place: placeInput.value.trim(),
+          note: noteInput.value.trim()
+        }));
+      } catch (e) {}
+    }, 400);
   }
 
   /* ---------- 相机 ---------- */
@@ -144,126 +118,6 @@
     });
   }
 
-  /* ---------- 定位 + 地址 ---------- */
-
-  function readNativeLocation() {
-    return new Promise(function (resolve, reject) {
-      if (!Native || typeof Native.getLocation !== 'function') {
-        reject(new Error('native-unavailable'));
-        return;
-      }
-      Native.getLocation().then(function (r) {
-        if (r && typeof r.latitude === 'number' && r.latitude !== 0) {
-          resolve({
-            lng: r.longitude,
-            lat: r.latitude,
-            acc: typeof r.accuracy === 'number' ? r.accuracy : null
-          });
-        } else {
-          reject(new Error((r && r.message) || '定位无结果'));
-        }
-      }).catch(reject);
-    });
-  }
-
-  function readWebLocation() {
-    return new Promise(function (resolve, reject) {
-      if (!navigator.geolocation) {
-        reject(new Error('此设备不支持定位'));
-        return;
-      }
-      navigator.geolocation.getCurrentPosition(
-        function (pos) {
-          resolve({
-            lng: pos.coords.longitude,
-            lat: pos.coords.latitude,
-            acc: pos.coords.accuracy
-          });
-        },
-        function (err) { reject(new Error(err.message || '定位失败')); },
-        { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 }
-      );
-    });
-  }
-
-  function fetchAddress(lng, lat) {
-    if (!AMAP_KEY) return Promise.resolve('');
-
-    /* 原生优先：不受 WebView 跨域限制 */
-    if (isNative && Native && typeof Native.reverseGeocode === 'function') {
-      return Native.reverseGeocode({
-        key: AMAP_KEY,
-        longitude: lng,
-        latitude: lat,
-        radius: CFG.AMAP_RADIUS || 200
-      }).then(function (r) {
-        return (r && r.address) ? r.address : '';
-      }).catch(function () { return ''; });
-    }
-
-    var url = 'https://restapi.amap.com/v3/geocode/regeo' +
-      '?key=' + encodeURIComponent(AMAP_KEY) +
-      '&location=' + lng.toFixed(6) + ',' + lat.toFixed(6) +
-      '&extensions=base&radius=' + (CFG.AMAP_RADIUS || 200) +
-      '&roadlevel=0';
-    return fetch(url, { mode: 'cors' }).then(function (res) {
-      return res.json();
-    }).then(function (json) {
-      if (!json || json.status !== '1' || !json.regeocode) return '';
-      var a = json.regeocode.formatted_address;
-      if (typeof a === 'string' && a) return a;
-      if (a && typeof a === 'object') {
-        return ['province', 'city', 'district', 'street']
-          .map(function (k) { return a[k]; }).filter(Boolean).join('');
-      }
-      return '';
-    }).catch(function () { return ''; });
-  }
-
-  function locate(manual) {
-    if (geo.pending) return;
-    geo.pending = true;
-    setStatus('正在定位…');
-
-    var read = (isNative && Native)
-      ? readNativeLocation().catch(readWebLocation)
-      : readWebLocation();
-
-    read.then(function (raw) {
-      var gcj = wgs84ToGcj02(raw.lng, raw.lat);
-      var moved = geo.lat === null ? Infinity : distanceM(geo.lat, geo.lng, gcj[1], gcj[0]);
-
-      geo.lng = gcj[0];
-      geo.lat = gcj[1];
-      geo.acc = raw.acc;
-
-      /* 地址缓存：没明显移动就不重复调接口，省额度 */
-      if (moved < MOVE_M && geo.address && !manual) {
-        geo.pending = false;
-        setStatus('');
-        scheduleDraw();
-        return null;
-      }
-
-      return fetchAddress(geo.lng, geo.lat).then(function (addr) {
-        geo.address = addr;
-        geo.addressAt = Date.now();
-        geo.pending = false;
-        if (!AMAP_KEY) {
-          setStatus('已定位 · 未配置地图 key，水印显示经纬度');
-        } else if (!addr) {
-          setStatus('已定位 · 地址解析失败，水印显示经纬度');
-        } else {
-          setStatus('');
-        }
-        scheduleDraw();
-      });
-    }).catch(function (err) {
-      geo.pending = false;
-      setStatus('定位失败（' + err.message + '），照片不含地点');
-    });
-  }
-
   /* ---------- 水印内容 ---------- */
 
   function formatStamp(d) {
@@ -276,21 +130,15 @@
            ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
 
-  function formatCoord(lat, lng) {
-    return Math.abs(lat).toFixed(5) + '°' + (lat >= 0 ? 'N' : 'S') + '  ' +
-           Math.abs(lng).toFixed(5) + '°' + (lng >= 0 ? 'E' : 'W');
-  }
-
   /* 返回 [{text, level}]，level 0 最大 */
   function buildLines() {
-    var out = [];
-    out.push({ text: formatStamp(new Date()), level: 0 });
+    var out = [{ text: formatStamp(new Date()), level: 0 }];
 
-    if (geo.address) out.push({ text: geo.address, level: 1 });
-    if (geo.lat !== null) out.push({ text: formatCoord(geo.lat, geo.lng), level: 2 });
+    var place = placeInput.value.trim();
+    if (place) out.push({ text: place, level: 1 });
 
-    var custom = customText.value.trim();
-    if (custom) out.push({ text: custom, level: 1 });
+    var note = noteInput.value.trim();
+    if (note) out.push({ text: note, level: 2 });
 
     return out;
   }
@@ -329,7 +177,7 @@
     var y = top;
     for (var i = 0; i < lines.length; i++) {
       var lv = lines[i].level;
-      var fs = lv === 0 ? base : (lv === 1 ? Math.round(base * 0.82) : Math.round(base * 0.70));
+      var fs = lv === 0 ? base : (lv === 1 ? Math.round(base * 0.88) : Math.round(base * 0.76));
       var gap = gapFor(lv);
       ctx.font = (lv === 0 ? '600 ' : '400 ') + fs +
         'px system-ui, -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
@@ -502,8 +350,12 @@
     startCamera();
   });
 
-  document.getElementById('btnLocate').addEventListener('click', function () {
-    locate(true);
+  /* 右侧按钮：把光标送进地点框，方便换个地方就改 */
+  document.getElementById('btnPlace').addEventListener('click', function () {
+    placeInput.focus();
+    try {
+      placeInput.setSelectionRange(placeInput.value.length, placeInput.value.length);
+    } catch (e) {}
   });
 
   document.getElementById('btnRetake').addEventListener('click', function () {
@@ -518,8 +370,14 @@
 
   document.getElementById('btnSave').addEventListener('click', save);
 
-  customText.addEventListener('input', scheduleDraw);
+  function onInput() {
+    scheduleDraw();
+    saveInputsSoon();
+  }
+  placeInput.addEventListener('input', onInput);
+  noteInput.addEventListener('input', onInput);
 
+  /* 键盘弹出/收起、旋转都会改变取景区尺寸，跟着重算 */
   window.addEventListener('resize', function () {
     syncPreviewCanvas();
     scheduleDraw();
@@ -539,7 +397,6 @@
       stopCamera();
     } else if (resultEl.hidden) {
       startCamera();
-      if (geo.lat === null) locate(false);
     }
   });
 
@@ -552,14 +409,15 @@
   /* ---------- 启动 ---------- */
 
   function boot() {
+    loadInputs();
     setStatus('正在启动相机…');
+
     var ask = (isNative && Native && typeof Native.ensurePermissions === 'function')
       ? Native.ensurePermissions().catch(function () { return null; })
       : Promise.resolve(null);
 
     ask.then(function () {
       startCamera();
-      locate(false);
     });
   }
 
