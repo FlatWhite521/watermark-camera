@@ -61,6 +61,7 @@
   var stream = null;
   var facing = 'environment';
   var lastBlob = null;
+  var lastSaved = false;
   var busy = false;
   var camInfo = { w: 0, h: 0 };
   var geo = { lat: null, lng: null, acc: null };
@@ -589,6 +590,7 @@
       }
       if (lastBlob && previewImg.src) URL.revokeObjectURL(previewImg.src);
       lastBlob = blob;
+      lastSaved = false;
       previewImg.src = URL.createObjectURL(blob);
       resultEl.hidden = false;
       haptic();
@@ -629,37 +631,74 @@
 
   function save() {
     if (!lastBlob || busy) return;
-    var name = fileName();
+    busy = true;
+    setStatus('正在保存…');
+    doSave().then(function (r) {
+      busy = false;
+      setStatus('');
+      toast((r && r.message) ? r.message : '已保存到相册');
+    }).catch(function (e) {
+      busy = false;
+      setStatus('');
+      toast('保存失败：' + ((e && e.message) || '未知错误'), true);
+    });
+  }
+
+  /* 真正落盘。分享前也复用它，保证相册里有底 */
+  function doSave(name) {
+    name = name || fileName();
 
     if (isNative && Native && typeof Native.saveImage === 'function') {
-      busy = true;
-      setStatus('正在保存…');
-      blobToBase64(lastBlob).then(function (b64) {
+      return blobToBase64(lastBlob).then(function (b64) {
         return Native.saveImage({ base64: b64, fileName: name });
       }).then(function (r) {
-        busy = false;
-        setStatus('');
+        lastSaved = true;
         rememberNote(noteInput.value);
-        toast((r && r.message) ? r.message : '已保存到相册');
-      }).catch(function (e) {
-        busy = false;
-        setStatus('');
-        toast('保存失败：' + ((e && e.message) || '未知错误'), true);
+        return r;
       });
-      return;
     }
 
-    var file = new File([lastBlob], name, { type: 'image/jpeg' });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file] }).then(function () {
-        rememberNote(noteInput.value);
-        toast('已发送');
-      }).catch(function (e) {
-        if (!e || e.name !== 'AbortError') download(name);
-      });
-      return;
-    }
     download(name);
+    lastSaved = true;
+    rememberNote(noteInput.value);
+    return Promise.resolve({ message: '已下载' });
+  }
+
+  /* 分享：走系统分享面板，里面选微信 → 选群 */
+  function share() {
+    if (!lastBlob || busy) return;
+    var name = fileName();
+    busy = true;
+    setStatus('准备分享…');
+
+    var prep;
+
+    if (isNative && Native && typeof Native.shareImage === 'function') {
+      prep = Promise.resolve()
+        .then(function () { return lastSaved ? null : doSave(name); })
+        .then(function () { return blobToBase64(lastBlob); })
+        .then(function (b64) { return Native.shareImage({ base64: b64, fileName: name }); });
+    } else {
+      var file = new File([lastBlob], name, { type: 'image/jpeg' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        prep = navigator.share({ files: [file] }).catch(function (e) {
+          if (e && e.name === 'AbortError') return;
+          download(name);
+        });
+      } else {
+        download(name);
+        prep = Promise.resolve();
+      }
+    }
+
+    prep.then(function () {
+      busy = false;
+      setStatus('');
+    }).catch(function (e) {
+      busy = false;
+      setStatus('');
+      toast('分享失败：' + ((e && e.message) || '未知错误'), true);
+    });
   }
 
   /* ---------- 我的照片 ---------- */
@@ -770,10 +809,12 @@
       previewImg.removeAttribute('src');
     }
     lastBlob = null;
+    lastSaved = false;
     if (!stream) startCamera();
   });
 
   document.getElementById('btnSave').addEventListener('click', save);
+  document.getElementById('btnShare').addEventListener('click', share);
 
   chipStyle.addEventListener('click', function () {
     state.style = nextIn(STYLES, state.style);

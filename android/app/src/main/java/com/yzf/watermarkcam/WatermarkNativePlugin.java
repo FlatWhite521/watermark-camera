@@ -4,6 +4,7 @@ import android.Manifest;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -29,6 +30,8 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+
+import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
 
@@ -213,6 +216,72 @@ public class WatermarkNativePlugin extends Plugin {
         ret.put("accuracy", (double) l.getAccuracy());
         ret.put("time", l.getTime());
         return ret;
+    }
+
+    /* ---------------- 分享到微信等 ---------------- */
+
+    @PluginMethod
+    public void shareImage(final PluginCall call) {
+        String b64 = call.getString("base64");
+        String name = call.getString("fileName", "WM.jpg");
+
+        if (b64 == null || b64.isEmpty()) {
+            call.reject("缺少图片数据");
+            return;
+        }
+
+        byte[] data;
+        try {
+            data = Base64.decode(b64, Base64.DEFAULT);
+        } catch (Exception e) {
+            call.reject("图片数据解码失败");
+            return;
+        }
+
+        try {
+            File dir = new File(getContext().getCacheDir(), "share");
+            if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建临时目录");
+
+            /* 只留当前这一张，避免缓存越积越多 */
+            File[] olds = dir.listFiles();
+            if (olds != null) {
+                for (File f : olds) {
+                    if (!f.getName().equals(name)) f.delete();
+                }
+            }
+
+            File out = new File(dir, name);
+            FileOutputStream fos = null;
+            try {
+                fos = new FileOutputStream(out);
+                fos.write(data);
+                fos.flush();
+            } finally {
+                if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+            }
+
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                out
+            );
+
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/jpeg");
+            send.putExtra(Intent.EXTRA_STREAM, uri);
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            /* 微信等应用通过 ClipData 取图，必须一并设置，否则会报"无法获取图片" */
+            send.setClipData(android.content.ClipData.newRawUri("", uri));
+
+            Intent chooser = Intent.createChooser(send, "分享照片");
+            getActivity().startActivity(chooser);
+
+            JSObject ret = new JSObject();
+            ret.put("message", "已打开分享");
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject(e.getMessage() == null ? "分享失败" : e.getMessage());
+        }
     }
 
     /* ---------------- 存相册 ---------------- */
