@@ -7,9 +7,16 @@ window.WM_CONFIG = {
   REQUEST_WIDTH: 3840,
   REQUEST_HEIGHT: 2160,
 
-  /* 调试用：在界面上显示实际取流分辨率与成片尺寸。
-     摸清画质问题后改成 false 即可隐藏 */
-  SHOW_CAMERA_INFO: true,
+  /* 调试用：在界面上显示实际取流分辨率。排查画质时改成 true */
+  SHOW_CAMERA_INFO: false,
+
+  /* 调试用：暴露 window.__wm 以便自动化验证水印版式。正式包保持 false */
+  DEBUG: false,
+
+  /* 首次启动的默认样式，之后会记住用户在界面上改的选择 */
+  DEFAULT_STYLE: 'bar',    /* bar 竖线 / banner 通栏 / card 卡片 */
+  DEFAULT_POS: 'lb',       /* lb 左下 / rb 右下 / lt 左上 / rt 右上 */
+  DEFAULT_COLOR: 'white',  /* white 白 / yellow 黄 */
 
   /* 水印文字格式
      'cn'  = 2026-11-28 星期六 11:20

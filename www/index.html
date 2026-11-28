@@ -14,29 +14,37 @@
 
 <div id="viewfinder">
 
-  <!-- 取景区：只放画面与水印，控制栏不叠在上面 -->
   <div id="stage">
     <video id="video" autoplay playsinline muted webkit-playsinline></video>
-
-    <!-- 实时水印，与成片同一套绘制逻辑 -->
     <canvas id="wmPreview"></canvas>
-
     <div id="hud">
       <div id="status" class="status hidden"></div>
     </div>
   </div>
 
   <div id="controls">
-    <input id="placeText" class="field" type="text" placeholder="地点（如：沈阳航空航天大学）"
+    <input id="placeText" class="field" type="text" placeholder="地点（如：沈阳航空航天大学 教学楼）"
            maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <input id="noteText" class="field" type="text" placeholder="备注（可选，最多 30 字）"
-           maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
+
+    <div class="note-row">
+      <input id="noteText" class="field" type="text" placeholder="备注（如：201）"
+             maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <button id="btnStep" class="mini-btn" type="button" aria-label="备注数字加一">+1</button>
+      <button id="btnHistory" class="mini-btn" type="button" aria-label="备注记录">记录</button>
+    </div>
+
+    <div id="chips">
+      <button class="chip" id="chipStyle" type="button">版式 竖线</button>
+      <button class="chip" id="chipPos" type="button">位置 左下</button>
+      <button class="chip" id="chipColor" type="button">字色 白</button>
+      <button class="chip" id="chipGeo" type="button">坐标 关</button>
+    </div>
 
     <div class="btn-row">
       <button id="btnFlip" class="icon-btn" type="button" aria-label="翻转镜头">⟲</button>
       <button id="btnShutter" class="shutter" type="button" aria-label="拍照"></button>
-      <button id="btnPlace" class="icon-btn" type="button" aria-label="修改地点">
-        <span class="icon-label">地点</span>
+      <button id="btnGallery" class="icon-btn" type="button" aria-label="我的照片">
+        <span class="icon-label">相册</span>
       </button>
     </div>
   </div>
@@ -49,6 +57,31 @@
     <button id="btnRetake" class="ghost" type="button">重拍</button>
     <button id="btnSave" class="primary" type="button">保存到相册</button>
   </div>
+</div>
+
+<div id="historyMask" hidden>
+  <div id="historySheet">
+    <div class="sheet-head">
+      <span class="sheet-title">备注记录</span>
+      <button id="btnHistoryClose" class="mini-btn" type="button">关闭</button>
+    </div>
+    <div id="historyList"></div>
+  </div>
+</div>
+
+<div id="gallery" hidden>
+  <div class="gallery-head">
+    <button id="btnGalleryBack" class="mini-btn" type="button">返回</button>
+    <span class="sheet-title">我的照片</span>
+    <span id="galleryCount" class="gallery-count"></span>
+  </div>
+  <div id="galleryGrid"></div>
+  <div id="galleryEmpty" class="gallery-empty" hidden>还没有拍过照片</div>
+</div>
+
+<div id="photoView" hidden>
+  <img id="photoBig" alt="查看大图">
+  <button id="btnPhotoClose" class="mini-btn" type="button">关闭</button>
 </div>
 
 <div id="toast"></div>
