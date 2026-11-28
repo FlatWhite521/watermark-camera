@@ -36,6 +36,12 @@
   var photoView = document.getElementById('photoView');
   var photoBig = document.getElementById('photoBig');
 
+  var editorEl = document.getElementById('editor');
+  var editCanvas = document.getElementById('editCanvas');
+  var editTime = document.getElementById('editTime');
+  var editPlace = document.getElementById('editPlace');
+  var editNote = document.getElementById('editNote');
+
   /* ---------- 平台桥接 ---------- */
 
   var Cap = window.Capacitor;
@@ -44,10 +50,10 @@
 
   /* ---------- 状态 ---------- */
 
-  var STYLES = ['bar', 'banner', 'card'];
+  var STYLES = ['punch', 'bar', 'banner', 'card'];
   var POSITIONS = ['lb', 'rb', 'lt', 'rt'];
   var COLORS = ['white', 'yellow'];
-  var STYLE_NAME = { bar: '竖线', banner: '通栏', card: '卡片' };
+  var STYLE_NAME = { punch: '打卡', bar: '竖线', banner: '通栏', card: '卡片' };
   var POS_NAME = { lb: '左下', rb: '右下', lt: '左上', rt: '右上' };
   var COLOR_NAME = { white: '白', yellow: '黄' };
 
@@ -61,6 +67,7 @@
   var stream = null;
   var facing = 'environment';
   var lastBlob = null;
+  var lastRawBlob = null;
   var lastSaved = false;
   var busy = false;
   var camInfo = { w: 0, h: 0 };
@@ -370,17 +377,30 @@
            Math.abs(lng).toFixed(5) + '°' + (lng >= 0 ? 'E' : 'W');
   }
 
-  function buildLines() {
-    var out = [{ type: 'time', text: formatStamp(new Date()), level: 0 }];
+  /* 绘制时的内容来源：正常拍照读输入框，编辑器里读临时内容 */
+  var contentSource = null;
 
-    var place = placeInput.value.trim();
+  function curPlace() {
+    return contentSource ? (contentSource.place || '') : placeInput.value.trim();
+  }
+  function curNote() {
+    return contentSource ? (contentSource.note || '') : noteInput.value.trim();
+  }
+  function curNow() {
+    return contentSource && contentSource.now ? contentSource.now : new Date();
+  }
+
+  function buildLines() {
+    var out = [{ type: 'time', text: formatStamp(curNow()), level: 0 }];
+
+    var place = curPlace();
     if (place) out.push({ type: 'place', text: place, level: 1 });
 
     if (state.geo && geo.lat !== null) {
       out.push({ type: 'coord', text: formatCoord(geo.lat, geo.lng), level: 2 });
     }
 
-    var note = noteInput.value.trim();
+    var note = curNote();
     if (note) out.push({ type: 'note', text: note, level: 1 });
 
     return out;
@@ -393,7 +413,214 @@
   function gapOf(lv, S) { return Math.round(S * (lv === 0 ? 1.85 : (lv === 1 ? 1.62 : 1.45))); }
   function fontOf(lv, S) { return (lv === 0 ? '600 ' : '400 ') + sizeOf(lv, S) + 'px ' + FONT; }
 
+  /* 按字符折行，中文逐字断，够用且不会漏字 */
+  function wrapText(ctx, text, maxW) {
+    var out = [], cur = '';
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (cur && ctx.measureText(cur + ch).width > maxW) {
+        out.push(cur);
+        cur = ch;
+      } else {
+        cur += ch;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  /* 打卡版式的日期：2026.11.27 星期五 */
+  function formatDateDot(d) {
+    return d.getFullYear() + '.' + pad2(d.getMonth() + 1) + '.' + pad2(d.getDate()) +
+           ' 星期' + '日一二三四五六'.charAt(d.getDay());
+  }
+
+  function formatClock(d) {
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  /* ---------- 打卡版式 ---------- */
+  /* 结构：黄色标签 + 大号时间 / 地址(自动折行) / 日期 / 备注(黄底黑字) / 坐标 */
+
+  function drawPunch(ctx, W, H) {
+    var pos = state.pos;
+    var alignRight = (pos === 'rb' || pos === 'rt');
+    var atTop = (pos === 'lt' || pos === 'rt');
+
+    var pad = Math.round(W * 0.037);
+    var barW = Math.max(3, Math.round(W * 0.0055));
+    var barGap = Math.round(W * 0.014);
+
+    var fsTime = Math.round(W * 0.072);
+    var fsTag = Math.round(W * 0.036);
+    var fsPlace = Math.round(W * 0.031);
+    var fsDate = Math.round(W * 0.026);
+    var fsNote = Math.round(W * 0.026);
+    var fsCoord = Math.round(W * 0.021);
+
+    var now = curNow();
+    var timeStr = formatClock(now);
+    var dateStr = formatDateDot(now);
+    var place = curPlace();
+    var note = curNote();
+    var coord = (state.geo && geo.lat !== null) ? formatCoord(geo.lat, geo.lng) : '';
+
+    var contentLeft = pad + barW + barGap;
+    var contentRight = W - pad - barW - barGap;
+    var maxTextW = W - pad * 2 - barW - barGap;
+
+    /* 标签块 */
+    ctx.save();
+    ctx.font = '600 ' + fsTag + 'px ' + FONT;
+    var tagTextW = ctx.measureText('打卡').width;
+    var tagPadX = Math.round(fsTag * 0.32);
+    var tagW = tagTextW + tagPadX * 2;
+    var tagH = Math.round(fsTag * 1.62);
+
+    /* 时间 */
+    ctx.font = '600 ' + fsTime + 'px ' + FONT;
+    var timeW = ctx.measureText(timeStr).width;
+
+    /* 地址折行 */
+    ctx.font = '400 ' + fsPlace + 'px ' + FONT;
+    var placeLines = place ? wrapText(ctx, place, maxTextW) : [];
+
+    ctx.font = '400 ' + fsDate + 'px ' + FONT;
+    var dateW = ctx.measureText(dateStr).width;
+
+    ctx.font = '400 ' + fsNote + 'px ' + FONT;
+    var noteW = note ? ctx.measureText(note).width : 0;
+    ctx.restore();
+
+    /* 行高与间距 */
+    var gapTagTime = Math.round(fsTag * 0.85);
+    var rowTimeH = Math.max(tagH, Math.round(fsTime * 1.16));
+    var rowPlaceH = Math.round(fsPlace * 1.58);
+    var rowDateH = Math.round(fsDate * 1.6);
+    var rowNoteH = Math.round(fsNote * 1.55);
+    var rowCoordH = Math.round(fsCoord * 1.5);
+
+    var gapAfterTime = Math.round(fsPlace * 1.05);
+    var gapBeforeDate = Math.round(fsDate * 0.95);
+    var gapBeforeNote = Math.round(fsNote * 1.15);
+    var gapBeforeCoord = Math.round(fsCoord * 0.45);
+
+    var blockH = rowTimeH + gapAfterTime + placeLines.length * rowPlaceH;
+    blockH += gapBeforeDate + rowDateH;
+    if (note) blockH += gapBeforeNote + rowNoteH;
+    if (coord) blockH += gapBeforeCoord + rowCoordH;
+
+    var boxTop = atTop ? pad : (H - pad - blockH);
+
+    /* 竖线贯穿整块 */
+    var barX = alignRight ? (W - pad - barW) : pad;
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,255,255,0.94)';
+    ctx.fillRect(barX, boxTop, barW, blockH);
+    ctx.restore();
+
+    var y = boxTop;
+    var cx;   /* 文字锚点 */
+
+    /* 第一行：标签 + 时间 */
+    var rowW = tagW + gapTagTime + timeW;
+    var rowLeft = alignRight ? (contentRight - rowW) : contentLeft;
+
+    var tagTop = y + (rowTimeH - tagH) / 2;
+    ctx.save();
+    ctx.fillStyle = '#F7D046';
+    roundRect(ctx, rowLeft, tagTop, tagW, tagH, Math.round(fsTag * 0.16));
+    ctx.fill();
+
+    ctx.fillStyle = '#141414';
+    ctx.font = '600 ' + fsTag + 'px ' + FONT;
+    ctx.textBaseline = 'middle';
+    ctx.fillText('打卡', rowLeft + tagPadX, tagTop + tagH / 2 + Math.round(fsTag * 0.04));
+    ctx.restore();
+
+    ctx.save();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '600 ' + fsTime + 'px ' + FONT;
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.7)';
+    ctx.shadowBlur = Math.round(W * 0.012);
+    var timeX = rowLeft + tagW + gapTagTime;
+    var timeCy = tagTop + tagH / 2;
+    ctx.fillText(timeStr, timeX, timeCy);
+    ctx.restore();
+
+    y += rowTimeH + gapAfterTime;
+
+    /* 地址（可能多行） */
+    ctx.save();
+    ctx.font = '400 ' + fsPlace + 'px ' + FONT;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.shadowColor = 'rgba(0,0,0,0.72)';
+    ctx.shadowBlur = Math.round(W * 0.012);
+    for (var i = 0; i < placeLines.length; i++) {
+      var pw = ctx.measureText(placeLines[i]).width;
+      var px = alignRight ? (contentRight - pw) : contentLeft;
+      ctx.fillText(placeLines[i], px, y + rowPlaceH / 2);
+      y += rowPlaceH;
+    }
+    ctx.restore();
+
+    y += gapBeforeDate;
+
+    /* 日期 */
+    ctx.save();
+    ctx.font = '400 ' + fsDate + 'px ' + FONT;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.shadowColor = 'rgba(0,0,0,0.7)';
+    ctx.shadowBlur = Math.round(W * 0.010);
+    var dx = alignRight ? (contentRight - dateW) : contentLeft;
+    ctx.fillText(dateStr, dx, y + rowDateH / 2);
+    ctx.restore();
+
+    y += rowDateH;
+
+    /* 备注：黄底黑字 */
+    if (note) {
+      y += gapBeforeNote;
+      ctx.save();
+      ctx.font = '400 ' + fsNote + 'px ' + FONT;
+      ctx.textBaseline = 'middle';
+      var qx = Math.round(fsNote * 0.24);
+      var qh = Math.round(fsNote * 1.42);
+      var nx = alignRight ? (contentRight - noteW) : contentLeft;
+      ctx.fillStyle = '#F7D046';
+      roundRect(ctx, nx - qx, y + (rowNoteH - qh) / 2, noteW + qx * 2, qh, Math.round(fsNote * 0.18));
+      ctx.fill();
+      ctx.fillStyle = '#141414';
+      ctx.fillText(note, nx, y + rowNoteH / 2 + Math.round(fsNote * 0.04));
+      ctx.restore();
+      y += rowNoteH;
+    }
+
+    /* 坐标：小字 */
+    if (coord) {
+      y += gapBeforeCoord;
+      ctx.save();
+      ctx.font = '400 ' + fsCoord + 'px ' + FONT;
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.shadowColor = 'rgba(0,0,0,0.7)';
+      ctx.shadowBlur = Math.round(W * 0.008);
+      var cw = ctx.measureText(coord).width;
+      var cxp = alignRight ? (contentRight - cw) : contentLeft;
+      ctx.fillText(coord, cxp, y + rowCoordH / 2);
+      ctx.restore();
+    }
+  }
+
   function drawWatermark(ctx, W, H) {
+    if (state.style === 'punch') {
+      drawPunch(ctx, W, H);
+      return;
+    }
+
     var lines = buildLines();
     if (!lines.length) return;
 
@@ -544,15 +771,25 @@
 
   /* ---------- 拍照 ---------- */
 
-  function canvasToJpeg(canvas, cb) {
-    if (canvas.toBlob) { canvas.toBlob(cb, 'image/jpeg', JPEG_Q); return; }
-    try {
-      var dataUrl = canvas.toDataURL('image/jpeg', JPEG_Q);
-      var bin = atob(dataUrl.split(',')[1]);
-      var arr = new Uint8Array(bin.length);
-      for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      cb(new Blob([arr], { type: 'image/jpeg' }));
-    } catch (e) { cb(null); }
+  var rawCanvas = document.createElement('canvas');
+
+  function canvasToJpeg(canvas, quality) {
+    var q = typeof quality === 'number' ? quality : JPEG_Q;
+    return new Promise(function (resolve) {
+      if (canvas.toBlob) {
+        canvas.toBlob(resolve, 'image/jpeg', q);
+        return;
+      }
+      try {
+        var dataUrl = canvas.toDataURL('image/jpeg', q);
+        var bin = atob(dataUrl.split(',')[1]);
+        var arr = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        resolve(new Blob([arr], { type: 'image/jpeg' }));
+      } catch (e) {
+        resolve(null);
+      }
+    });
   }
 
   function capture() {
@@ -575,21 +812,31 @@
       sy = Math.round((vh - sh) / 2);
     }
 
+    /* 先存一份无水印原图，之后可能要用它重制 */
+    rawCanvas.width = sw;
+    rawCanvas.height = sh;
+    rawCanvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+
     shotCanvas.width = sw;
     shotCanvas.height = sh;
     var ctx = shotCanvas.getContext('2d');
-    ctx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+    ctx.drawImage(rawCanvas, 0, 0);
     drawWatermark(ctx, sw, sh);
 
     busy = true;
-    canvasToJpeg(shotCanvas, function (blob) {
+    Promise.all([
+      canvasToJpeg(shotCanvas, JPEG_Q),
+      canvasToJpeg(rawCanvas, 0.92)
+    ]).then(function (res) {
       busy = false;
+      var blob = res[0];
       if (!blob) {
         setStatus('生成图片失败，请重试', true);
         return;
       }
       if (lastBlob && previewImg.src) URL.revokeObjectURL(previewImg.src);
       lastBlob = blob;
+      lastRawBlob = res[1] || null;
       lastSaved = false;
       previewImg.src = URL.createObjectURL(blob);
       resultEl.hidden = false;
@@ -649,8 +896,11 @@
     name = name || fileName();
 
     if (isNative && Native && typeof Native.saveImage === 'function') {
-      return blobToBase64(lastBlob).then(function (b64) {
-        return Native.saveImage({ base64: b64, fileName: name });
+      return Promise.all([
+        blobToBase64(lastBlob),
+        lastRawBlob ? blobToBase64(lastRawBlob) : Promise.resolve('')
+      ]).then(function (arr) {
+        return Native.saveImage({ base64: arr[0], rawBase64: arr[1], fileName: name });
       }).then(function (r) {
         lastSaved = true;
         rememberNote(noteInput.value);
@@ -704,6 +954,8 @@
   /* ---------- 我的照片 ---------- */
 
   var galleryLoaded = false;
+  var metaMap = {};
+  var currentPhotoUri = '';
 
   function openGallery() {
     galleryEl.hidden = false;
@@ -727,8 +979,11 @@
       galleryEmpty.textContent = '还没有拍过照片';
       galleryCount.textContent = items.length ? items.length + ' 张' : '';
       galleryLoaded = true;
+      metaMap = {};
 
       items.forEach(function (it) {
+        metaMap[it.uri] = { raw: it.raw || '', place: it.place || '', note: it.note || '', time: it.time || 0 };
+
         var cell = document.createElement('div');
         cell.className = 'gallery-cell';
         var img = document.createElement('img');
@@ -745,6 +1000,7 @@
   }
 
   function showPhoto(uri) {
+    currentPhotoUri = uri;
     photoView.hidden = false;
     photoBig.removeAttribute('src');
     if (!Native || typeof Native.getPhotoData !== 'function') return;
@@ -752,6 +1008,155 @@
       if (r && r.data) photoBig.src = 'data:image/jpeg;base64,' + r.data;
     }).catch(function (e) {
       toast('打不开这张图：' + ((e && e.message) || ''), true);
+    });
+  }
+
+  /* ---------- 重制水印 ---------- */
+  /* 用拍照时留下的无水印原图重新叠水印，存成一张新照片，旧的不动 */
+
+  var editImg = null;
+  var editRawName = '';
+  var editFallbackTime = new Date();
+
+  function toLocalInput(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+           'T' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
+  function openEditor(uri) {
+    var meta = metaMap[uri];
+    if (!meta || !meta.raw) {
+      toast('这张照片没有留下原始图，无法重制。从这版开始拍的照片可以。');
+      return;
+    }
+    if (!isNative || !Native || typeof Native.getRawPhoto !== 'function') {
+      toast('当前环境不支持重制');
+      return;
+    }
+
+    photoView.hidden = true;
+    setStatus('正在读取原图…');
+
+    Native.getRawPhoto({ name: meta.raw }).then(function (r) {
+      if (!r || !r.data) {
+        setStatus('');
+        toast('读不到原始图', true);
+        return;
+      }
+      var img = new Image();
+      img.onload = function () {
+        setStatus('');
+        stopCamera();
+        editImg = img;
+        editRawName = meta.raw;
+        editFallbackTime = new Date(meta.time || Date.now());
+
+        editPlace.value = meta.place || '';
+        editNote.value = meta.note || '';
+        editTime.value = toLocalInput(editFallbackTime);
+
+        editorEl.hidden = false;
+        renderEdit();
+      };
+      img.onerror = function () {
+        setStatus('');
+        toast('原图解析失败', true);
+      };
+      img.src = 'data:image/jpeg;base64,' + r.data;
+    }).catch(function (e) {
+      setStatus('');
+      toast('读取失败：' + ((e && e.message) || ''), true);
+    });
+  }
+
+  function editContent() {
+    var t = editTime.value ? new Date(editTime.value) : editFallbackTime;
+    if (isNaN(t.getTime())) t = editFallbackTime;
+    return {
+      place: editPlace.value.trim(),
+      note: editNote.value.trim(),
+      now: t
+    };
+  }
+
+  function renderEdit() {
+    if (!editImg) return;
+    var box = editCanvas.parentNode;
+    var bw = box.clientWidth - 20;
+    var bh = box.clientHeight - 20;
+    if (bw <= 0 || bh <= 0) return;
+
+    var iw = editImg.width;
+    var ih = editImg.height;
+    var scale = Math.min(bw / iw, bh / ih);
+    var dw = Math.max(1, Math.round(iw * scale));
+    var dh = Math.max(1, Math.round(ih * scale));
+
+    editCanvas.style.width = dw + 'px';
+    editCanvas.style.height = dh + 'px';
+    editCanvas.width = dw;
+    editCanvas.height = dh;
+
+    var ctx = editCanvas.getContext('2d');
+    ctx.drawImage(editImg, 0, 0, dw, dh);
+
+    contentSource = editContent();
+    drawWatermark(ctx, dw, dh);
+    contentSource = null;
+  }
+
+  function closeEditor() {
+    editorEl.hidden = true;
+    contentSource = null;
+    if (editCanvas.width && editCanvas.height) {
+      editCanvas.getContext('2d').clearRect(0, 0, editCanvas.width, editCanvas.height);
+    }
+    editCanvas.width = 0;
+    editCanvas.height = 0;
+    editImg = null;
+    editRawName = '';
+    if (!stream && resultEl.hidden) startCamera();
+  }
+
+  function saveAsNew() {
+    if (!editImg || busy) return;
+    busy = true;
+    setStatus('正在生成…');
+
+    var c = editContent();
+
+    /* 按原图分辨率重新合成，不缩水 */
+    shotCanvas.width = editImg.width;
+    shotCanvas.height = editImg.height;
+    var ctx = shotCanvas.getContext('2d');
+    ctx.drawImage(editImg, 0, 0);
+    contentSource = c;
+    drawWatermark(ctx, shotCanvas.width, shotCanvas.height);
+    contentSource = null;
+
+    canvasToJpeg(shotCanvas, JPEG_Q).then(function (blob) {
+      if (!blob) throw new Error('生成失败');
+      return blobToBase64(blob);
+    }).then(function (b64) {
+      return Native.saveImage({
+        base64: b64,
+        rawBase64: '',
+        rawRef: editRawName,
+        fileName: fileName(),
+        place: c.place,
+        note: c.note,
+        time: String(c.now.getTime())
+      });
+    }).then(function () {
+      busy = false;
+      setStatus('');
+      closeEditor();
+      galleryLoaded = false;
+      toast('已存为新照片');
+    }).catch(function (e) {
+      busy = false;
+      setStatus('');
+      toast('生成失败：' + ((e && e.message) || '未知错误'), true);
     });
   }
 
@@ -801,6 +1206,17 @@
     photoView.hidden = true;
     photoBig.removeAttribute('src');
   });
+
+  document.getElementById('btnPhotoEdit').addEventListener('click', function () {
+    if (currentPhotoUri) openEditor(currentPhotoUri);
+  });
+
+  document.getElementById('btnEditCancel').addEventListener('click', closeEditor);
+  document.getElementById('btnEditSave').addEventListener('click', saveAsNew);
+
+  editTime.addEventListener('input', renderEdit);
+  editPlace.addEventListener('input', renderEdit);
+  editNote.addEventListener('input', renderEdit);
 
   document.getElementById('btnRetake').addEventListener('click', function () {
     resultEl.hidden = true;
@@ -852,6 +1268,7 @@
   window.addEventListener('resize', function () {
     syncPreviewCanvas();
     scheduleDraw();
+    if (!editorEl.hidden) renderEdit();
   });
 
   window.addEventListener('orientationchange', function () {
@@ -866,13 +1283,13 @@
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) {
       stopCamera();
-    } else if (resultEl.hidden && galleryEl.hidden) {
+    } else if (resultEl.hidden && galleryEl.hidden && editorEl.hidden) {
       startCamera();
     }
   });
 
   setInterval(function () {
-    if (!resultEl.hidden || !galleryEl.hidden || !stream) return;
+    if (!resultEl.hidden || !galleryEl.hidden || !editorEl.hidden || !stream) return;
     scheduleDraw();
   }, 1000);
 

@@ -82,7 +82,36 @@
 
 <div id="photoView" hidden>
   <img id="photoBig" alt="查看大图">
-  <button id="btnPhotoClose" class="mini-btn" type="button">关闭</button>
+  <div class="photo-actions">
+    <button id="btnPhotoClose" class="mini-btn" type="button">关闭</button>
+    <button id="btnPhotoEdit" class="mini-btn" type="button">编辑</button>
+  </div>
+</div>
+
+<div id="editor" hidden>
+  <div class="editor-stage">
+    <canvas id="editCanvas"></canvas>
+  </div>
+  <div class="editor-form">
+    <label class="ef-row">
+      <span class="ef-label">时间</span>
+      <input id="editTime" type="datetime-local" step="60">
+    </label>
+    <label class="ef-row">
+      <span class="ef-label">地点</span>
+      <input id="editPlace" type="text" maxlength="40"
+             autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <label class="ef-row">
+      <span class="ef-label">备注</span>
+      <input id="editNote" type="text" maxlength="30"
+             autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+  </div>
+  <div class="editor-actions">
+    <button id="btnEditCancel" class="ghost" type="button">取消</button>
+    <button id="btnEditSave" class="primary" type="button">存为新照片</button>
+  </div>
 </div>
 
 <div id="toast"></div>

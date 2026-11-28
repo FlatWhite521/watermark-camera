@@ -21,6 +21,8 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
 
+import androidx.core.content.FileProvider;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -31,9 +33,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
-import androidx.core.content.FileProvider;
-
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -42,7 +43,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 
 /**
- * 原生桥：相机权限、按需定位、写系统相册、内置相册读取。
+ * 原生桥：相机权限、按需定位、写系统相册、留无水印原图、内置相册与重制。
  */
 @CapacitorPlugin(
     name = "WatermarkNative",
@@ -60,9 +61,10 @@ import java.io.OutputStream;
 public class WatermarkNativePlugin extends Plugin {
 
     private static final String PREFS = "wm_photos";
-    private static final String KEY_LIST = "uris";
+    private static final String KEY_INDEX = "index";
     private static final String ALBUM = "水印相机";
-    private static final int MAX_LIST = 200;
+    private static final String RAW_DIR = "raw";
+    private static final int MAX_LIST = 300;
     private static final long LOCATE_TIMEOUT_MS = 15000L;
 
     /* ---------------- 权限 ---------------- */
@@ -218,7 +220,7 @@ public class WatermarkNativePlugin extends Plugin {
         return ret;
     }
 
-    /* ---------------- 分享到微信等 ---------------- */
+    /* ---------------- 分享 ---------------- */
 
     @PluginMethod
     public void shareImage(final PluginCall call) {
@@ -242,7 +244,6 @@ public class WatermarkNativePlugin extends Plugin {
             File dir = new File(getContext().getCacheDir(), "share");
             if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建临时目录");
 
-            /* 只留当前这一张，避免缓存越积越多 */
             File[] olds = dir.listFiles();
             if (olds != null) {
                 for (File f : olds) {
@@ -270,7 +271,6 @@ public class WatermarkNativePlugin extends Plugin {
             send.setType("image/jpeg");
             send.putExtra(Intent.EXTRA_STREAM, uri);
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            /* 微信等应用通过 ClipData 取图，必须一并设置，否则会报"无法获取图片" */
             send.setClipData(android.content.ClipData.newRawUri("", uri));
 
             Intent chooser = Intent.createChooser(send, "分享照片");
@@ -304,9 +304,24 @@ public class WatermarkNativePlugin extends Plugin {
             return;
         }
 
+        String rawB64 = call.getString("rawBase64", "");
+        String rawRef = call.getString("rawRef", "");
+        String place = call.getString("place", "");
+        String note = call.getString("note", "");
+        String time = call.getString("time", "");
+
         try {
             Uri uri = writeToGallery(data, name);
-            if (uri != null) rememberUri(uri.toString());
+
+            /* 重制时不重复存原图，直接引用已有的那一份 */
+            String rawName = rawRef == null ? "" : rawRef;
+            if (rawB64 != null && !rawB64.isEmpty()) {
+                try {
+                    rawName = saveRaw(Base64.decode(rawB64, Base64.DEFAULT), name);
+                } catch (Exception ignored) {}
+            }
+
+            if (uri != null) rememberPhoto(uri.toString(), rawName, place, note, time);
 
             JSObject ret = new JSObject();
             ret.put("uri", uri == null ? "" : uri.toString());
@@ -373,22 +388,114 @@ public class WatermarkNativePlugin extends Plugin {
         return Uri.fromFile(out);
     }
 
+    /* ---------------- 无水印原图 ---------------- */
+
+    private File rawDir() {
+        File dir = new File(getContext().getFilesDir(), RAW_DIR);
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private String saveRaw(byte[] data, String name) throws Exception {
+        File dir = rawDir();
+        File out = new File(dir, name);
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(out);
+            fos.write(data);
+            fos.flush();
+        } finally {
+            if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+        }
+
+        /* 只留最近 300 份，防止占满存储 */
+        File[] all = dir.listFiles();
+        if (all != null && all.length > MAX_LIST) {
+            java.util.Arrays.sort(all, new java.util.Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    return Long.compare(a.lastModified(), b.lastModified());
+                }
+            });
+            for (int i = 0; i < all.length - MAX_LIST; i++) all[i].delete();
+        }
+
+        return name;
+    }
+
+    @PluginMethod
+    public void getRawPhoto(final PluginCall call) {
+        final String name = call.getString("name", "");
+        if (name.isEmpty()) {
+            call.reject("缺少原图标识");
+            return;
+        }
+        getBridge().execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File f = new File(rawDir(), name);
+                    if (!f.exists()) {
+                        call.reject("原图已不在");
+                        return;
+                    }
+                    byte[] buf = new byte[(int) f.length()];
+                    java.io.FileInputStream in = new java.io.FileInputStream(f);
+                    try {
+                        int off = 0;
+                        while (off < buf.length) {
+                            int n = in.read(buf, off, buf.length - off);
+                            if (n <= 0) break;
+                            off += n;
+                        }
+                    } finally {
+                        in.close();
+                    }
+                    JSObject ret = new JSObject();
+                    ret.put("data", Base64.encodeToString(buf, Base64.NO_WRAP));
+                    call.resolve(ret);
+                } catch (Exception e) {
+                    call.reject(e.getMessage() == null ? "读取原图失败" : e.getMessage());
+                }
+            }
+        });
+    }
+
     /* ---------------- 照片索引 ---------------- */
 
     private SharedPreferences prefs() {
         return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    private void rememberUri(String uri) {
+    private JSONArray readIndex() {
         try {
-            JSONArray arr = new JSONArray(prefs().getString(KEY_LIST, "[]"));
+            return new JSONArray(prefs().getString(KEY_INDEX, "[]"));
+        } catch (Exception e) {
+            return new JSONArray();
+        }
+    }
+
+    private void rememberPhoto(String uri, String raw, String place, String note, String time) {
+        try {
+            JSONArray old = readIndex();
             JSONArray next = new JSONArray();
-            next.put(uri);
-            for (int i = 0; i < arr.length() && i < MAX_LIST - 1; i++) {
-                String s = arr.optString(i, "");
-                if (!s.isEmpty() && !s.equals(uri)) next.put(s);
+
+            JSONObject item = new JSONObject();
+            item.put("uri", uri);
+            item.put("raw", raw == null ? "" : raw);
+            item.put("place", place == null ? "" : place);
+            item.put("note", note == null ? "" : note);
+            item.put("time", time == null ? "" : time);
+            next.put(item);
+
+            for (int i = 0; i < old.length() && next.length() < MAX_LIST; i++) {
+                Object o = old.opt(i);
+                String u = (o instanceof String) ? (String) o : old.optJSONObject(i) == null
+                    ? "" : old.optJSONObject(i).optString("uri", "");
+                if (!u.isEmpty() && !u.equals(uri)) next.put(o);
             }
-            prefs().edit().putString(KEY_LIST, next.toString()).apply();
+
+            prefs().edit().putString(KEY_INDEX, next.toString()).apply();
         } catch (Exception ignored) {}
     }
 
@@ -401,17 +508,37 @@ public class WatermarkNativePlugin extends Plugin {
             public void run() {
                 JSArray photos = new JSArray();
                 try {
-                    JSONArray arr = new JSONArray(prefs().getString(KEY_LIST, "[]"));
+                    JSONArray arr = readIndex();
                     int count = 0;
+
                     for (int i = 0; i < arr.length() && count < 30; i++) {
-                        String s = arr.optString(i, "");
-                        if (s.isEmpty()) continue;
-                        Uri uri = Uri.parse(s);
-                        String thumb = thumbBase64(uri, 300);
+                        Object o = arr.opt(i);
+                        String u, raw = "", place = "", note = "", time = "";
+
+                        if (o instanceof String) {
+                            u = (String) o;
+                        } else {
+                            JSONObject ob = arr.optJSONObject(i);
+                            if (ob == null) continue;
+                            u = ob.optString("uri", "");
+                            raw = ob.optString("raw", "");
+                            place = ob.optString("place", "");
+                            note = ob.optString("note", "");
+                            time = ob.optString("time", "");
+                        }
+
+                        if (u.isEmpty()) continue;
+
+                        String thumb = thumbBase64(Uri.parse(u), 300);
                         if (thumb == null) continue;
+
                         JSObject item = new JSObject();
-                        item.put("uri", s);
+                        item.put("uri", u);
                         item.put("thumb", thumb);
+                        item.put("raw", raw);
+                        item.put("place", place);
+                        item.put("note", note);
+                        item.put("time", time);
                         photos.put(item);
                         count++;
                     }
