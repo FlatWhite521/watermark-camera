@@ -2,12 +2,6 @@
 
 一个给自己用的安卓水印相机。拍完直接叠加时间、地点、备注，存进系统相册。
 
-<p align="center">
-  <img src="docs/screenshots/main.png" width="250" alt="取景界面">
-  <img src="docs/screenshots/style-punch.jpg" width="250" alt="打卡版式">
-  <img src="docs/screenshots/gallery.png" width="250" alt="相册">
-</p>
-
 ## 为什么自己做
 
 市面上的水印相机（今日水印相机、马克、元道经纬相机）重心都在**企业的考勤打卡、工程验收、团队管理**：云端相册、团队协同、考勤报表、防篡改验真。这些是 SaaS 公司的收入来源，不是"拍一张带信息的照片"的必要条件。
