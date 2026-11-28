@@ -2,7 +2,10 @@
   'use strict';
 
   var CFG = window.WM_CONFIG || {};
-  var JPEG_Q = typeof CFG.JPEG_QUALITY === 'number' ? CFG.JPEG_QUALITY : 0.93;
+  var JPEG_Q = typeof CFG.JPEG_QUALITY === 'number' ? CFG.JPEG_QUALITY : 0.95;
+  var REQ_W = CFG.REQUEST_WIDTH || 3840;
+  var REQ_H = CFG.REQUEST_HEIGHT || 2160;
+  var SHOW_INFO = CFG.SHOW_CAMERA_INFO !== false;
 
   var video = document.getElementById('video');
   var wmCanvas = document.getElementById('wmPreview');
@@ -18,6 +21,8 @@
   var facing = 'environment';
   var lastBlob = null;
   var busy = false;
+  /* 实际拿到的取流参数，用于诊断画质 */
+  var camInfo = { w: 0, h: 0, hasTakePhoto: false };
 
   /* ---------- 平台桥接 ---------- */
 
@@ -93,16 +98,45 @@
     navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: { ideal: facing },
-        width: { ideal: 1920 },
-        height: { ideal: 1080 }
+        width: { ideal: REQ_W },
+        height: { ideal: REQ_H },
+        frameRate: { ideal: 30 },
+        /* 让摄像头持续自动对焦；不支持的机型会被忽略，不影响取流 */
+        advanced: [{ focusMode: 'continuous' }]
       },
       audio: false
     }).then(function (s) {
       stream = s;
       video.srcObject = s;
+
+      var track = s.getVideoTracks && s.getVideoTracks()[0];
+      var st = (track && track.getSettings) ? track.getSettings() : {};
+      camInfo.w = st.width || 0;
+      camInfo.h = st.height || 0;
+
+      /* ImageCapture 能拿到传感器全分辨率照片，比从视频流抓帧清晰得多。
+         Android WebView 不一定支持，先探一下再决定用不用 */
+      camInfo.hasTakePhoto = false;
+      try {
+        if (track && typeof window.ImageCapture === 'function') {
+          var ic = new window.ImageCapture(track);
+          camInfo.hasTakePhoto = typeof ic.takePhoto === 'function';
+        }
+      } catch (e) {}
+
       return video.play();
     }).then(function () {
-      setStatus('');
+      /* 播放后 video 元素上的尺寸更可靠，用它覆盖一次 */
+      if (video.videoWidth) {
+        camInfo.w = video.videoWidth;
+        camInfo.h = video.videoHeight;
+      }
+      if (SHOW_INFO && camInfo.w) {
+        setStatus('画面 ' + camInfo.w + '×' + camInfo.h +
+                  (camInfo.hasTakePhoto ? ' · 支持高清抓图' : ''));
+      } else {
+        setStatus('');
+      }
       syncPreviewCanvas();
       scheduleDraw();
     }).catch(function (err) {
@@ -272,6 +306,11 @@
       previewImg.src = URL.createObjectURL(blob);
       resultEl.hidden = false;
       haptic();
+
+      /* 诊断用：源分辨率 → 成片分辨率。数字小说明是裁切损失，数字虚说明是对焦问题 */
+      if (SHOW_INFO) {
+        toast(camInfo.w + '×' + camInfo.h + ' → ' + sw + '×' + sh);
+      }
     });
   }
 
