@@ -25,6 +25,8 @@
   var chipPos = document.getElementById('chipPos');
   var chipColor = document.getElementById('chipColor');
   var chipGeo = document.getElementById('chipGeo');
+  var chipAuto = document.getElementById('chipAuto');
+  var flashEl = document.getElementById('flash');
 
   var historyMask = document.getElementById('historyMask');
   var historyList = document.getElementById('historyList');
@@ -61,7 +63,8 @@
     style: STYLES.indexOf(CFG.DEFAULT_STYLE) >= 0 ? CFG.DEFAULT_STYLE : 'bar',
     pos: POSITIONS.indexOf(CFG.DEFAULT_POS) >= 0 ? CFG.DEFAULT_POS : 'lb',
     color: COLORS.indexOf(CFG.DEFAULT_COLOR) >= 0 ? CFG.DEFAULT_COLOR : 'white',
-    geo: false
+    geo: false,
+    autoStep: false
   };
 
   var stream = null;
@@ -83,6 +86,7 @@
       if (STYLES.indexOf(s.style) >= 0) state.style = s.style;
       if (POSITIONS.indexOf(s.pos) >= 0) state.pos = s.pos;
       if (COLORS.indexOf(s.color) >= 0) state.color = s.color;
+      if (typeof s.auto === 'boolean') state.autoStep = s.auto;
     } catch (e) {}
   }
 
@@ -188,19 +192,27 @@
   }
 
   /* 备注末尾数字 +1，201 → 202，保留位数 */
-  function stepNote() {
+  function stepNote(silent) {
     var v = noteInput.value;
     var m = v.match(/(\d+)(\D*)$/);
     if (!m) {
-      toast('备注末尾没有数字，无法 +1');
-      return;
+      if (!silent) toast('备注末尾没有数字，无法 +1');
+      return false;
     }
     var digits = m[1];
     var next = String(parseInt(digits, 10) + 1);
     while (next.length < digits.length) next = '0' + next;
     noteInput.value = v.slice(0, m.index) + next + m[2];
     onInput();
-    haptic();
+    if (!silent) haptic();
+    return true;
+  }
+
+  function flash() {
+    if (!flashEl) return;
+    flashEl.classList.remove('on');
+    void flashEl.offsetWidth;
+    flashEl.classList.add('on');
   }
 
   /* ---------- 小工具 ---------- */
@@ -812,6 +824,8 @@
       sy = Math.round((vh - sh) / 2);
     }
 
+    flash();
+
     /* 先存一份无水印原图，之后可能要用它重制 */
     rawCanvas.width = sw;
     rawCanvas.height = sh;
@@ -911,6 +925,7 @@
       setStatus('');
       toast((r && r.message) ? r.message : '已保存到相册');
       closeResult();
+      if (state.autoStep) stepNote(true);
     }).catch(function (e) {
       setBusy(false);
       setStatus('');
@@ -1038,6 +1053,17 @@
         img.alt = '';
         if (it.thumb) img.src = 'data:image/jpeg;base64,' + it.thumb;
         cell.appendChild(img);
+
+        var t = it.time ? new Date(Number(it.time)) : null;
+        var capText = it.note || (t && !isNaN(t.getTime())
+          ? pad2(t.getMonth() + 1) + '/' + pad2(t.getDate()) + ' ' + pad2(t.getHours()) + ':' + pad2(t.getMinutes())
+          : '');
+        if (capText) {
+          var cap = document.createElement('div');
+          cap.className = 'cap';
+          cap.textContent = capText;
+          cell.appendChild(cap);
+        }
         cell.addEventListener('click', function () { showPhoto(it.uri); });
         galleryGrid.appendChild(cell);
       });
@@ -1215,6 +1241,8 @@
     chipColor.textContent = '字色 ' + COLOR_NAME[state.color];
     chipGeo.textContent = '坐标 ' + (state.geo ? '开' : '关');
     chipGeo.classList.toggle('on', state.geo);
+    chipAuto.textContent = '自增 ' + (state.autoStep ? '开' : '关');
+    chipAuto.classList.toggle('on', state.autoStep);
   }
 
   function nextIn(list, cur) {
@@ -1247,7 +1275,7 @@
     if (e.target === historyMask) historyMask.hidden = true;
   });
 
-  document.getElementById('btnStep').addEventListener('click', stepNote);
+  document.getElementById('btnStep').addEventListener('click', function () { stepNote(false); });
 
   document.getElementById('btnPhotoClose').addEventListener('click', function () {
     photoView.hidden = true;
@@ -1294,6 +1322,15 @@
     } else {
       enableGeo();
     }
+  });
+
+  chipAuto.addEventListener('click', function () {
+    state.autoStep = !state.autoStep;
+    saveState();
+    updateChips();
+    toast(state.autoStep
+      ? '自增已开：每存一张，备注末尾的数字自动 +1'
+      : '自增已关');
   });
 
   function onInput() {

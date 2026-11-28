@@ -17,6 +17,11 @@
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <!-- Android 12 以下用这张图 -->
         <item name="android:background">@drawable/splash</item>
+        <!-- Android 12 以上走系统启动画面 API，背景与图标单独指定，否则会白屏一下 -->
+        <item name="windowSplashScreenBackground">#141414</item>
+        <item name="windowSplashScreenAnimatedIcon">@mipmap/ic_launcher_foreground</item>
+        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
 </resources>

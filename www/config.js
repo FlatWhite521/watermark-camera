@@ -14,7 +14,7 @@ window.WM_CONFIG = {
   DEBUG: false,
 
   /* 首次启动的默认样式，之后会记住用户在界面上改的选择 */
-  DEFAULT_STYLE: 'punch',    /* bar 竖线 / banner 通栏 / card 卡片 */
+  DEFAULT_STYLE: 'punch',    /* punch 打卡 / bar 竖线 / banner 通栏 / card 卡片 */
   DEFAULT_POS: 'lb',       /* lb 左下 / rb 右下 / lt 左上 / rt 右上 */
   DEFAULT_COLOR: 'white',  /* white 白 / yellow 黄 */
 

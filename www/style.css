@@ -129,14 +129,15 @@ html, body {
 
 #chips {
   display: flex;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-top: 10px;
 }
 
 .chip {
-  flex: 1 1 0;
+  flex: 1 1 30%;
   min-width: 0;
-  padding: 7px 4px;
+  padding: 7px 6px;
   font-size: 12px;
   font-family: inherit;
   color: rgba(255, 255, 255, 0.9);
@@ -355,6 +356,8 @@ html, body {
   -webkit-overflow-scrolling: touch;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  align-content: start;
+  grid-auto-rows: max-content;
   gap: 3px;
   padding: 3px;
   padding-bottom: calc(env(safe-area-inset-bottom) + 12px);
@@ -509,3 +512,36 @@ html, body {
 
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.error { background: rgba(180, 30, 30, 0.92); }
+
+#flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 5;
+}
+
+#flash.on {
+  animation: flashPop 0.26s ease-out;
+}
+
+@keyframes flashPop {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+.gallery-cell .cap {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 14px 5px 4px;
+  font-size: 10px;
+  line-height: 1.2;
+  color: #fff;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.8), rgba(0, 0, 0, 0));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
