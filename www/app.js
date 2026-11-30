@@ -11,14 +11,18 @@
 
   /* ---------- DOM ---------- */
 
+  var stageEl = document.getElementById('stage');
   var video = document.getElementById('video');
   var wmCanvas = document.getElementById('wmPreview');
+  var focusRingEl = document.getElementById('focusRing');
+  var zoomBadgeEl = document.getElementById('zoomBadge');
+  var btnFlash = document.getElementById('btnFlash');
   var shotCanvas = document.getElementById('canvas');
   var statusEl = document.getElementById('status');
   var placeInput = document.getElementById('placeText');
   var noteInput = document.getElementById('noteText');
   var resultEl = document.getElementById('result');
-  var previewImg = document.getElementById('preview');
+  var previewCanvas = document.getElementById('preview');
   var toastEl = document.getElementById('toast');
 
   var chipStyle = document.getElementById('chipStyle');
@@ -35,9 +39,17 @@
   var galleryEl = document.getElementById('gallery');
   var galleryGrid = document.getElementById('galleryGrid');
   var galleryEmpty = document.getElementById('galleryEmpty');
-  var galleryCount = document.getElementById('galleryCount');
+  var galleryTitle = document.getElementById('galleryTitle');
+  var btnGalleryBack = document.getElementById('btnGalleryBack');
+  var btnGallerySelect = document.getElementById('btnGallerySelect');
+  var galleryBar = document.getElementById('galleryBar');
+  var btnGalleryAll = document.getElementById('btnGalleryAll');
+  var btnGalleryDelete = document.getElementById('btnGalleryDelete');
   var photoView = document.getElementById('photoView');
   var photoBig = document.getElementById('photoBig');
+  var confirmMask = document.getElementById('confirmMask');
+  var confirmTitle = document.getElementById('confirmTitle');
+  var confirmDesc = document.getElementById('confirmDesc');
 
   var editorEl = document.getElementById('editor');
   var editCanvas = document.getElementById('editCanvas');
@@ -50,6 +62,7 @@
   var Cap = window.Capacitor;
   var isNative = !!(Cap && typeof Cap.isNativePlatform === 'function' && Cap.isNativePlatform());
   var Native = (Cap && Cap.Plugins && Cap.Plugins.WatermarkNative) || null;
+  var useNativeCamera = !!(isNative && Native && typeof Native.startNativeCamera === 'function');
 
   /* ---------- 状态 ---------- */
 
@@ -70,9 +83,18 @@
   };
 
   var stream = null;
+  var nativeCamActive = false;
   var facing = 'environment';
-  var lastBlob = null;
-  var lastRawBlob = null;
+  var FLASH_MODES = ['off', 'auto', 'on', 'torch'];
+  var FLASH_NAME = { off: '闪光 关', auto: '闪光 自动', on: '闪光 开', torch: '补光 常亮' };
+  var flashMode = 'off';
+  var minZoom = 1;
+  var maxZoom = 1;
+  var zoomRatio = 1;
+  var hasShot = false;
+  var shotSeq = 0;
+  var shotBlobPromise = null;
+  var rawBlobPromise = null;
   var lastSaved = false;
   var busy = false;
   var camInfo = { w: 0, h: 0 };
@@ -96,7 +118,11 @@
   function saveState() {
     try {
       localStorage.setItem(STATE_KEY, JSON.stringify({
-        style: state.style, pos: state.pos, color: state.color
+        style: state.style,
+        pos: state.pos,
+        color: state.color,
+        auto: state.autoStep,
+        brand: state.brand
       }));
     } catch (e) {}
   }
@@ -194,16 +220,22 @@
     });
   }
 
-  /* 备注末尾数字 +1，201 → 202，保留位数 */
-  function stepNote(silent) {
+  /* 备注末尾数字步进（+1 / -1），保留前导零位数 */
+  function stepNote(delta, silent) {
+    var d = typeof delta === 'number' ? delta : 1;
     var v = noteInput.value;
     var m = v.match(/(\d+)(\D*)$/);
     if (!m) {
-      if (!silent) toast('备注末尾没有数字，无法 +1');
+      if (!silent) toast('备注末尾没有数字，无法 ' + (d > 0 ? '+1' : '-1'));
       return false;
     }
     var digits = m[1];
-    var next = String(parseInt(digits, 10) + 1);
+    var num = parseInt(digits, 10) + d;
+    if (num < 0) {
+      if (!silent) toast('备注数字已经是 0');
+      return false;
+    }
+    var next = String(num);
     while (next.length < digits.length) next = '0' + next;
     noteInput.value = v.slice(0, m.index) + next + m[2];
     onInput();
@@ -291,7 +323,38 @@
 
   /* ---------- 相机 ---------- */
 
+  function isCameraRunning() {
+    return useNativeCamera ? nativeCamActive : !!stream;
+  }
+
+  function updateFlashBtn() {
+    if (!btnFlash) return;
+    btnFlash.textContent = FLASH_NAME[flashMode] || '闪光 关';
+    btnFlash.classList.toggle('on', flashMode !== 'off');
+  }
+
+  function getStageBounds() {
+    var r = stageEl.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: r.height };
+  }
+
+  function syncNativeBounds() {
+    if (!useNativeCamera || !nativeCamActive) return;
+    var b = getStageBounds();
+    if (b.width > 0 && b.height > 0 && typeof Native.setCameraBounds === 'function') {
+      Native.setCameraBounds(b).catch(function () {});
+    }
+  }
+
   function stopCamera() {
+    if (useNativeCamera) {
+      nativeCamActive = false;
+      document.documentElement.classList.remove('native-cam');
+      if (typeof Native.stopNativeCamera === 'function') {
+        Native.stopNativeCamera().catch(function () {});
+      }
+      return;
+    }
     if (stream) {
       stream.getTracks().forEach(function (t) { t.stop(); });
       stream = null;
@@ -299,6 +362,36 @@
   }
 
   function startCamera() {
+    if (useNativeCamera) {
+      var b = getStageBounds();
+      Native.startNativeCamera({
+        facing: facing,
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height
+      }).then(function (r) {
+        nativeCamActive = true;
+        document.documentElement.classList.add('native-cam');
+        minZoom = (r && typeof r.minZoom === 'number') ? r.minZoom : 1;
+        maxZoom = (r && typeof r.maxZoom === 'number') ? r.maxZoom : 1;
+        zoomRatio = Math.max(minZoom, Math.min(maxZoom, 1));
+        if (btnFlash) {
+          btnFlash.hidden = !(r && r.hasFlash);
+          updateFlashBtn();
+        }
+        setStatus('');
+        syncPreviewCanvas();
+        scheduleDraw();
+        setTimeout(syncNativeBounds, 120);
+      }).catch(function (err) {
+        nativeCamActive = false;
+        document.documentElement.classList.remove('native-cam');
+        setStatus((err && err.message) || '相机启动失败', true);
+      });
+      return;
+    }
+
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setStatus('此环境不支持摄像头调用', true);
       return;
@@ -317,6 +410,7 @@
     }).then(function (s) {
       stream = s;
       video.srcObject = s;
+      video.classList.toggle('mirror', facing === 'user');
       return video.play();
     }).then(function () {
       camInfo.w = video.videoWidth || 0;
@@ -506,8 +600,9 @@
     ctx.font = '400 ' + fsDate + 'px ' + FONT;
     var dateW = ctx.measureText(dateStr).width;
 
+    var notePadX = Math.round(fsNote * 0.24);
     ctx.font = '400 ' + fsNote + 'px ' + FONT;
-    var noteW = note ? ctx.measureText(note).width : 0;
+    var noteLines = note ? wrapText(ctx, note, Math.max(40, maxTextW - notePadX * 2)) : [];
     ctx.restore();
 
     /* 行高与间距 */
@@ -525,7 +620,7 @@
 
     var blockH = rowTimeH + gapAfterTime + placeLines.length * rowPlaceH;
     blockH += gapBeforeDate + rowDateH;
-    if (note) blockH += gapBeforeNote + rowNoteH;
+    if (noteLines.length) blockH += gapBeforeNote + noteLines.length * rowNoteH;
     if (coord) blockH += gapBeforeCoord + rowCoordH;
 
     var boxTop = atTop ? pad : (H - pad - blockH);
@@ -599,22 +694,24 @@
 
     y += rowDateH;
 
-    /* 备注：黄底黑字 */
-    if (note) {
+    /* 备注：黄底黑字（超长自动折行） */
+    if (noteLines.length) {
       y += gapBeforeNote;
       ctx.save();
       ctx.font = '400 ' + fsNote + 'px ' + FONT;
       ctx.textBaseline = 'middle';
-      var qx = Math.round(fsNote * 0.24);
       var qh = Math.round(fsNote * 1.42);
-      var nx = alignRight ? (contentRight - noteW) : contentLeft;
-      ctx.fillStyle = '#F7D046';
-      roundRect(ctx, nx - qx, y + (rowNoteH - qh) / 2, noteW + qx * 2, qh, Math.round(fsNote * 0.18));
-      ctx.fill();
-      ctx.fillStyle = '#141414';
-      ctx.fillText(note, nx, y + rowNoteH / 2 + Math.round(fsNote * 0.04));
+      for (var ni = 0; ni < noteLines.length; ni++) {
+        var nw = ctx.measureText(noteLines[ni]).width;
+        var nx = alignRight ? (contentRight - nw) : contentLeft;
+        ctx.fillStyle = '#F7D046';
+        roundRect(ctx, nx - notePadX, y + (rowNoteH - qh) / 2, nw + notePadX * 2, qh, Math.round(fsNote * 0.18));
+        ctx.fill();
+        ctx.fillStyle = '#141414';
+        ctx.fillText(noteLines[ni], nx, y + rowNoteH / 2 + Math.round(fsNote * 0.04));
+        y += rowNoteH;
+      }
       ctx.restore();
-      y += rowNoteH;
     }
 
     /* 坐标：小字 */
@@ -687,45 +784,62 @@
     var lines = buildLines();
     if (!lines.length) return;
 
-    var S = Math.max(9, Math.round(Math.min(W, H) * 0.040));
-    var pad = Math.round(S * 0.045);
+    var shortSide = Math.min(W, H);
+    var S = Math.max(9, Math.round(shortSide * 0.040));
+    var pad = Math.round(shortSide * 0.037);
     var style = state.style;
     var pos = state.pos;
     var alignRight = (pos === 'rb' || pos === 'rt');
     var atTop = (pos === 'lt' || pos === 'rt');
 
-    /* 量宽 */
-    var widths = [], gaps = [], blockH = 0, i, lv;
+    var barW = Math.max(3, Math.round(shortSide * 0.0055));
+    var textGap = Math.round(shortSide * 0.018);
+
+    var hPad, vPad, maxTextW;
+    if (style === 'card') {
+      hPad = Math.round(S * 0.8);
+      vPad = Math.round(S * 0.7);
+      maxTextW = W - pad * 2 - hPad * 2;
+    } else if (style === 'banner') {
+      hPad = pad;
+      vPad = Math.round(S * 0.65);
+      maxTextW = W - hPad * 2;
+    } else {
+      hPad = barW + textGap;
+      vPad = 0;
+      maxTextW = W - pad * 2 - hPad;
+    }
+
+    /* 超长文本折行并量宽 */
+    var drawLines = [], widths = [], gaps = [], blockH = 0, i, lv;
     for (i = 0; i < lines.length; i++) {
       lv = lines[i].level;
+      var lineFs = sizeOf(lv, S);
+      var noteExtra = (lines[i].type === 'note') ? Math.round(lineFs * 0.22) * 2 : 0;
+      var lineMaxW = Math.max(40, maxTextW - noteExtra);
       ctx.save();
       ctx.font = fontOf(lv, S);
-      widths.push(ctx.measureText(lines[i].text).width);
+      var parts = wrapText(ctx, lines[i].text, lineMaxW);
+      for (var j = 0; j < parts.length; j++) {
+        drawLines.push({ type: lines[i].type, text: parts[j], level: lv });
+        widths.push(ctx.measureText(parts[j]).width);
+        var g = gapOf(lv, S);
+        gaps.push(g);
+        blockH += g;
+      }
       ctx.restore();
-      var g = gapOf(lv, S);
-      gaps.push(g);
-      blockH += g;
     }
     var maxW = 0;
     for (i = 0; i < widths.length; i++) if (widths[i] > maxW) maxW = widths[i];
 
-    var barW = Math.max(3, Math.round(S * 0.005));
-    var textGap = Math.round(S * 0.022);
-
-    var hPad, vPad, boxW, boxH;
+    var boxW, boxH;
     if (style === 'card') {
-      hPad = Math.round(S * 0.8);
-      vPad = Math.round(S * 0.7);
       boxW = maxW + hPad * 2;
       boxH = blockH + vPad * 2;
     } else if (style === 'banner') {
-      hPad = pad;
-      vPad = Math.round(S * 0.65);
       boxW = W;
       boxH = blockH + vPad * 2;
     } else {
-      hPad = barW + textGap;
-      vPad = 0;
       boxW = barW + textGap + maxW;
       boxH = blockH;
     }
@@ -771,8 +885,8 @@
 
     /* 逐行 */
     var y = boxTop + vPad;
-    for (i = 0; i < lines.length; i++) {
-      lv = lines[i].level;
+    for (i = 0; i < drawLines.length; i++) {
+      lv = drawLines[i].level;
       var fs = sizeOf(lv, S);
       var cy = y + gaps[i] / 2;
       var tx = alignRight
@@ -783,14 +897,14 @@
       ctx.font = fontOf(lv, S);
       ctx.textBaseline = 'middle';
 
-      if (lines[i].type === 'note') {
+      if (drawLines[i].type === 'note') {
         /* 备注：黄底黑字，一眼能看见 */
         var qx = Math.round(fs * 0.22);
         ctx.fillStyle = '#F7D046';
         roundRect(ctx, tx - qx, cy - fs * 0.70, widths[i] + qx * 2, fs * 1.40, Math.round(fs * 0.18));
         ctx.fill();
         ctx.fillStyle = '#141414';
-        ctx.fillText(lines[i].text, tx, cy);
+        ctx.fillText(drawLines[i].text, tx, cy);
       } else {
         ctx.fillStyle = textColor;
         if (style !== 'card') {
@@ -798,7 +912,7 @@
           ctx.shadowBlur = Math.round(S * 0.35);
           ctx.shadowOffsetY = Math.round(S * 0.06);
         }
-        ctx.fillText(lines[i].text, tx, cy);
+        ctx.fillText(drawLines[i].text, tx, cy);
       }
       ctx.restore();
 
@@ -811,8 +925,8 @@
   var drawQueued = false;
 
   function syncPreviewCanvas() {
-    var w = video.clientWidth;
-    var h = video.clientHeight;
+    var w = stageEl.clientWidth || video.clientWidth;
+    var h = stageEl.clientHeight || video.clientHeight;
     if (!w || !h) return;
     var dpr = Math.min(window.devicePixelRatio || 1, 2.5);
     wmCanvas.width = Math.round(w * dpr);
@@ -855,8 +969,91 @@
     });
   }
 
+  function renderResultPreview() {
+    if (!hasShot || !shotCanvas.width || !shotCanvas.height) return;
+    var box = previewCanvas.parentNode;
+    var bw = box.clientWidth;
+    var bh = box.clientHeight;
+    if (bw <= 0 || bh <= 0) return;
+
+    var sw = shotCanvas.width;
+    var sh = shotCanvas.height;
+    var scale = Math.min(bw / sw, bh / sh);
+    var cssW = Math.max(1, Math.round(sw * scale));
+    var cssH = Math.max(1, Math.round(sh * scale));
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    previewCanvas.style.width = cssW + 'px';
+    previewCanvas.style.height = cssH + 'px';
+    previewCanvas.width = Math.max(1, Math.round(cssW * dpr));
+    previewCanvas.height = Math.max(1, Math.round(cssH * dpr));
+
+    var pctx = previewCanvas.getContext('2d');
+    pctx.drawImage(shotCanvas, 0, 0, previewCanvas.width, previewCanvas.height);
+  }
+
+  function finishCapture(sw, sh) {
+    shotCanvas.width = sw;
+    shotCanvas.height = sh;
+    var ctx = shotCanvas.getContext('2d');
+    ctx.drawImage(rawCanvas, 0, 0);
+    drawWatermark(ctx, sw, sh);
+
+    /* 立即显示预览，不再阻塞等待两张 4K JPEG 编码 */
+    var seq = ++shotSeq;
+    hasShot = true;
+    lastSaved = false;
+    shotBlobPromise = null;
+    rawBlobPromise = null;
+    resultEl.hidden = false;
+    renderResultPreview();
+    if (SHOW_INFO) toast(sw + '×' + sh);
+
+    /* 后台错峰编码：先编成片，完成后若用户未点重拍再编原图 */
+    setTimeout(function () {
+      if (seq !== shotSeq || resultEl.hidden) return;
+      shotBlobPromise = canvasToJpeg(shotCanvas, JPEG_Q);
+      shotBlobPromise.then(function () {
+        if (seq !== shotSeq || resultEl.hidden || rawBlobPromise) return;
+        rawBlobPromise = canvasToJpeg(rawCanvas, 0.92);
+      });
+    }, 0);
+  }
+
   function capture() {
     if (busy) return;
+
+    if (useNativeCamera) {
+      if (!nativeCamActive) {
+        setStatus('相机还没准备好，稍等一下再按', true);
+        return;
+      }
+      flash();
+      haptic();
+      setBusy(true);
+      Native.takeNativePhoto().then(function (r) {
+        if (!r || !r.data) throw new Error('拍照数据为空');
+        return new Promise(function (resolve, reject) {
+          var img = new Image();
+          img.onload = function () { resolve(img); };
+          img.onerror = function () { reject(new Error('照片解析失败')); };
+          img.src = 'data:image/jpeg;base64,' + r.data;
+        });
+      }).then(function (img) {
+        setBusy(false);
+        var sw = img.width;
+        var sh = img.height;
+        rawCanvas.width = sw;
+        rawCanvas.height = sh;
+        rawCanvas.getContext('2d').drawImage(img, 0, 0);
+        finishCapture(sw, sh);
+      }).catch(function (e) {
+        setBusy(false);
+        toast('拍照失败：' + ((e && e.message) || '未知错误'), true);
+      });
+      return;
+    }
+
     var vw = video.videoWidth;
     var vh = video.videoHeight;
     if (!vw || !vh) {
@@ -876,38 +1073,21 @@
     }
 
     flash();
+    haptic();
 
     /* 先存一份无水印原图，之后可能要用它重制 */
     rawCanvas.width = sw;
     rawCanvas.height = sh;
-    rawCanvas.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+    var rawCtx = rawCanvas.getContext('2d');
+    rawCtx.save();
+    if (facing === 'user') {
+      rawCtx.translate(sw, 0);
+      rawCtx.scale(-1, 1);
+    }
+    rawCtx.drawImage(video, sx, sy, sw, sh, 0, 0, sw, sh);
+    rawCtx.restore();
 
-    shotCanvas.width = sw;
-    shotCanvas.height = sh;
-    var ctx = shotCanvas.getContext('2d');
-    ctx.drawImage(rawCanvas, 0, 0);
-    drawWatermark(ctx, sw, sh);
-
-    setBusy(true);
-    Promise.all([
-      canvasToJpeg(shotCanvas, JPEG_Q),
-      canvasToJpeg(rawCanvas, 0.92)
-    ]).then(function (res) {
-      setBusy(false);
-      var blob = res[0];
-      if (!blob) {
-        setStatus('生成图片失败，请重试', true);
-        return;
-      }
-      if (lastBlob && previewImg.src) URL.revokeObjectURL(previewImg.src);
-      lastBlob = blob;
-      lastRawBlob = res[1] || null;
-      lastSaved = false;
-      previewImg.src = URL.createObjectURL(blob);
-      resultEl.hidden = false;
-      haptic();
-      if (SHOW_INFO) toast(camInfo.w + '×' + camInfo.h + ' → ' + sw + '×' + sh);
-    });
+    finishCapture(sw, sh);
   }
 
   /* ---------- 保存 ---------- */
@@ -930,15 +1110,25 @@
     });
   }
 
-  function download(name) {
+  function download(blob, name) {
     var a = document.createElement('a');
-    a.href = URL.createObjectURL(lastBlob);
+    a.href = URL.createObjectURL(blob);
     a.download = name;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
     toast('已下载');
+  }
+
+  function getShotBlob() {
+    if (!shotBlobPromise) shotBlobPromise = canvasToJpeg(shotCanvas, JPEG_Q);
+    return shotBlobPromise;
+  }
+
+  function getRawBlob() {
+    if (!rawBlobPromise) rawBlobPromise = canvasToJpeg(rawCanvas, 0.92);
+    return rawBlobPromise;
   }
 
   /* 关键操作加时限保护：任何一步卡住都不能把界面锁死 */
@@ -956,19 +1146,22 @@
   }
 
   function closeResult() {
+    ++shotSeq;
     resultEl.hidden = true;
-    if (previewImg.src) {
-      URL.revokeObjectURL(previewImg.src);
-      previewImg.removeAttribute('src');
+    if (previewCanvas.width && previewCanvas.height) {
+      previewCanvas.getContext('2d').clearRect(0, 0, previewCanvas.width, previewCanvas.height);
     }
-    lastBlob = null;
-    lastRawBlob = null;
+    previewCanvas.width = 0;
+    previewCanvas.height = 0;
+    hasShot = false;
+    shotBlobPromise = null;
+    rawBlobPromise = null;
     lastSaved = false;
-    if (!stream && editorEl.hidden) startCamera();
+    if (!isCameraRunning() && editorEl.hidden) startCamera();
   }
 
   function save() {
-    if (!lastBlob || busy) return;
+    if (!hasShot || busy) return;
     setBusy(true);
     setStatus('正在保存…');
     doSave().then(function (r) {
@@ -976,7 +1169,7 @@
       setStatus('');
       toast((r && r.message) ? r.message : '已保存到相册');
       closeResult();
-      if (state.autoStep) stepNote(true);
+      if (state.autoStep) stepNote(1, true);
     }).catch(function (e) {
       setBusy(false);
       setStatus('');
@@ -991,7 +1184,10 @@
     var note = noteInput.value.trim();
 
     if (isNative && Native && typeof Native.saveImage === 'function') {
-      return blobToBase64(lastBlob).then(function (b64) {
+      return getShotBlob().then(function (blob) {
+        if (!blob) throw new Error('生成图片失败');
+        return blobToBase64(blob);
+      }).then(function (b64) {
         return Native.saveImage({
           base64: b64,
           fileName: name,
@@ -1005,9 +1201,12 @@
         rememberNote(note);
 
         /* 原图异步补存，失败就算了，只是这张暂时不能重制 */
-        if (lastRawBlob && r && r.uri) {
-          return blobToBase64(lastRawBlob).then(function (rawB64) {
-            return Native.saveRaw({ base64: rawB64, uri: r.uri, fileName: name });
+        if (r && r.uri) {
+          return getRawBlob().then(function (rawBlob) {
+            if (!rawBlob) return null;
+            return blobToBase64(rawBlob).then(function (rawB64) {
+              return Native.saveRaw({ base64: rawB64, uri: r.uri, fileName: name });
+            });
           }).catch(function () {
             return null;
           }).then(function () {
@@ -1019,16 +1218,19 @@
       });
     }
 
-    download(name);
-    lastSaved = true;
-    galleryLoaded = false;
-    rememberNote(note);
-    return Promise.resolve({ message: '已下载' });
+    return getShotBlob().then(function (blob) {
+      if (!blob) throw new Error('生成图片失败');
+      download(blob, name);
+      lastSaved = true;
+      galleryLoaded = false;
+      rememberNote(note);
+      return { message: '已下载' };
+    });
   }
 
   /* 分享：走系统分享面板，里面选微信 → 选群 */
   function share() {
-    if (!lastBlob || busy) return;
+    if (!hasShot || busy) return;
     var name = fileName();
     setBusy(true);
     setStatus('准备分享…');
@@ -1038,19 +1240,24 @@
     if (isNative && Native && typeof Native.shareImage === 'function') {
       prep = Promise.resolve()
         .then(function () { return lastSaved ? null : doSave(name); })
-        .then(function () { return blobToBase64(lastBlob); })
+        .then(function () { return getShotBlob(); })
+        .then(function (blob) {
+          if (!blob) throw new Error('生成图片失败');
+          return blobToBase64(blob);
+        })
         .then(function (b64) { return Native.shareImage({ base64: b64, fileName: name }); });
     } else {
-      var file = new File([lastBlob], name, { type: 'image/jpeg' });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        prep = navigator.share({ files: [file] }).catch(function (e) {
-          if (e && e.name === 'AbortError') return;
-          download(name);
-        });
-      } else {
-        download(name);
-        prep = Promise.resolve();
-      }
+      prep = getShotBlob().then(function (blob) {
+        if (!blob) throw new Error('生成图片失败');
+        var file = new File([blob], name, { type: 'image/jpeg' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          return navigator.share({ files: [file] }).catch(function (e) {
+            if (e && e.name === 'AbortError') return;
+            download(blob, name);
+          });
+        }
+        download(blob, name);
+      });
     }
 
     prep.then(function () {
@@ -1070,13 +1277,83 @@
   var galleryLoaded = false;
   var metaMap = {};
   var currentPhotoUri = '';
+  var selectMode = false;
+  var selectedUris = {};
+  var confirmAction = null;
+
+  function showConfirm(title, desc, onOk) {
+    confirmTitle.textContent = title;
+    confirmDesc.textContent = desc;
+    confirmAction = onOk;
+    confirmMask.hidden = false;
+  }
+
+  function closeConfirm() {
+    confirmMask.hidden = true;
+    confirmAction = null;
+  }
+
+  function selectedList() {
+    return Object.keys(selectedUris);
+  }
+
+  function updateGalleryHeader() {
+    var total = galleryGrid.children.length;
+    if (selectMode) {
+      var n = selectedList().length;
+      btnGalleryBack.textContent = '取消';
+      galleryTitle.textContent = n ? ('已选 ' + n + ' 张') : '选择照片';
+      btnGallerySelect.hidden = true;
+      galleryBar.hidden = false;
+      btnGalleryAll.textContent = (total > 0 && n === total) ? '取消全选' : '全选';
+      btnGalleryDelete.disabled = (n === 0);
+      btnGalleryDelete.textContent = n ? ('删除 (' + n + ')') : '删除';
+    } else {
+      btnGalleryBack.textContent = '返回';
+      galleryTitle.textContent = total ? ('我的照片 (' + total + ')') : '我的照片';
+      btnGallerySelect.hidden = (total === 0);
+      galleryBar.hidden = true;
+    }
+    galleryEmpty.hidden = total > 0;
+    if (total === 0) galleryEmpty.textContent = '还没有拍过照片';
+  }
+
+  function setSelectMode(on) {
+    selectMode = !!on;
+    selectedUris = {};
+    galleryEl.classList.toggle('selecting', selectMode);
+    var cells = galleryGrid.children;
+    for (var i = 0; i < cells.length; i++) {
+      cells[i].classList.remove('selected');
+      var mk = cells[i].querySelector('.check-mark');
+      if (mk) mk.textContent = '';
+    }
+    updateGalleryHeader();
+  }
+
+  function toggleCellSelect(cell, uri) {
+    if (selectedUris[uri]) {
+      delete selectedUris[uri];
+      cell.classList.remove('selected');
+      var mk = cell.querySelector('.check-mark');
+      if (mk) mk.textContent = '';
+    } else {
+      selectedUris[uri] = true;
+      cell.classList.add('selected');
+      var mk2 = cell.querySelector('.check-mark');
+      if (mk2) mk2.textContent = '✓';
+    }
+    updateGalleryHeader();
+  }
 
   function openGallery() {
     galleryEl.hidden = false;
+    setSelectMode(false);
 
     /* 每次都重新拉：新拍的照片才能立刻出现 */
     galleryGrid.innerHTML = '';
-    galleryCount.textContent = '';
+    galleryTitle.textContent = '我的照片';
+    btnGallerySelect.hidden = true;
 
     if (!isNative || !Native || typeof Native.listPhotos !== 'function') {
       galleryEmpty.hidden = false;
@@ -1089,9 +1366,6 @@
 
     Native.listPhotos().then(function (r) {
       var items = (r && r.photos) || [];
-      galleryEmpty.hidden = items.length > 0;
-      galleryEmpty.textContent = '还没有拍过照片';
-      galleryCount.textContent = items.length ? items.length + ' 张' : '';
       galleryLoaded = true;
       metaMap = {};
 
@@ -1100,10 +1374,15 @@
 
         var cell = document.createElement('div');
         cell.className = 'gallery-cell';
+        cell.dataset.uri = it.uri;
         var img = document.createElement('img');
         img.alt = '';
         if (it.thumb) img.src = 'data:image/jpeg;base64,' + it.thumb;
         cell.appendChild(img);
+
+        var mark = document.createElement('div');
+        mark.className = 'check-mark';
+        cell.appendChild(mark);
 
         var t = it.time ? new Date(Number(it.time)) : null;
         var capText = it.note || (t && !isNaN(t.getTime())
@@ -1115,9 +1394,42 @@
           cap.textContent = capText;
           cell.appendChild(cap);
         }
-        cell.addEventListener('click', function () { showPhoto(it.uri); });
+
+        /* 长按直接进入多选模式并勾选当前照片 */
+        var holdTimer = null;
+        var holdFired = false;
+        cell.addEventListener('touchstart', function () {
+          if (selectMode) return;
+          holdFired = false;
+          holdTimer = setTimeout(function () {
+            holdFired = true;
+            setSelectMode(true);
+            toggleCellSelect(cell, it.uri);
+            haptic();
+          }, 420);
+        }, { passive: true });
+        cell.addEventListener('touchmove', function () {
+          clearTimeout(holdTimer);
+        }, { passive: true });
+        cell.addEventListener('touchend', function () {
+          clearTimeout(holdTimer);
+        }, { passive: true });
+        cell.addEventListener('touchcancel', function () {
+          clearTimeout(holdTimer);
+        }, { passive: true });
+
+        cell.addEventListener('click', function () {
+          if (holdFired) { holdFired = false; return; }
+          if (selectMode) {
+            toggleCellSelect(cell, it.uri);
+          } else {
+            showPhoto(it.uri);
+          }
+        });
         galleryGrid.appendChild(cell);
       });
+
+      updateGalleryHeader();
     }).catch(function (e) {
       galleryEmpty.hidden = false;
       galleryEmpty.textContent = '读取失败：' + ((e && e.message) || '未知错误');
@@ -1133,6 +1445,69 @@
       if (r && r.data) photoBig.src = 'data:image/jpeg;base64,' + r.data;
     }).catch(function (e) {
       toast('打不开这张图：' + ((e && e.message) || ''), true);
+    });
+  }
+
+  function removeCellsByUris(uris) {
+    var map = {};
+    for (var i = 0; i < uris.length; i++) {
+      map[uris[i]] = true;
+      delete metaMap[uris[i]];
+      delete selectedUris[uris[i]];
+    }
+    var cells = galleryGrid.children;
+    for (var j = cells.length - 1; j >= 0; j--) {
+      if (cells[j].dataset && map[cells[j].dataset.uri]) {
+        galleryGrid.removeChild(cells[j]);
+      }
+    }
+    if (galleryGrid.children.length === 0 && selectMode) {
+      setSelectMode(false);
+    } else {
+      updateGalleryHeader();
+    }
+  }
+
+  function deleteCurrentPhoto() {
+    var uri = currentPhotoUri;
+    if (!uri || busy) return;
+    if (!isNative || !Native || typeof Native.deletePhoto !== 'function') {
+      toast('当前环境不支持删除');
+      return;
+    }
+
+    setBusy(true);
+    Native.deletePhoto({ uri: uri }).then(function () {
+      setBusy(false);
+      photoView.hidden = true;
+      photoBig.removeAttribute('src');
+      currentPhotoUri = '';
+      removeCellsByUris([uri]);
+      toast('已删除');
+    }).catch(function (e) {
+      setBusy(false);
+      toast('删除失败：' + ((e && e.message) || '未知错误'), true);
+    });
+  }
+
+  function deleteSelectedPhotos() {
+    var uris = selectedList();
+    if (!uris.length || busy) return;
+    if (!isNative || !Native || typeof Native.deletePhotos !== 'function') {
+      toast('当前环境不支持批量删除');
+      return;
+    }
+
+    setBusy(true);
+    Native.deletePhotos({ uris: uris }).then(function (r) {
+      setBusy(false);
+      var n = (r && typeof r.deleted === 'number') ? r.deleted : uris.length;
+      removeCellsByUris(uris);
+      setSelectMode(false);
+      toast('已删除 ' + n + ' 张照片');
+    }).catch(function (e) {
+      setBusy(false);
+      toast('批量删除失败：' + ((e && e.message) || '未知错误'), true);
     });
   }
 
@@ -1174,7 +1549,8 @@
         stopCamera();
         editImg = img;
         editRawName = meta.raw;
-        editFallbackTime = new Date(meta.time || Date.now());
+        var ts = Number(meta.time);
+        editFallbackTime = (ts && !isNaN(ts)) ? new Date(ts) : new Date();
 
         editPlace.value = meta.place || '';
         editNote.value = meta.note || '';
@@ -1240,7 +1616,7 @@
     editCanvas.height = 0;
     editImg = null;
     editRawName = '';
-    if (!stream && resultEl.hidden) startCamera();
+    if (!isCameraRunning() && resultEl.hidden) startCamera();
   }
 
   function saveAsNew() {
@@ -1313,8 +1689,42 @@
   });
 
   document.getElementById('btnGallery').addEventListener('click', openGallery);
-  document.getElementById('btnGalleryBack').addEventListener('click', function () {
-    galleryEl.hidden = true;
+  btnGalleryBack.addEventListener('click', function () {
+    if (selectMode) {
+      setSelectMode(false);
+    } else {
+      galleryEl.hidden = true;
+    }
+  });
+  btnGallerySelect.addEventListener('click', function () {
+    setSelectMode(true);
+  });
+  btnGalleryAll.addEventListener('click', function () {
+    var cells = galleryGrid.children;
+    var allSelected = (cells.length > 0 && selectedList().length === cells.length);
+    selectedUris = {};
+    for (var i = 0; i < cells.length; i++) {
+      var u = cells[i].dataset && cells[i].dataset.uri;
+      var mk = cells[i].querySelector('.check-mark');
+      if (!allSelected && u) {
+        selectedUris[u] = true;
+        cells[i].classList.add('selected');
+        if (mk) mk.textContent = '✓';
+      } else {
+        cells[i].classList.remove('selected');
+        if (mk) mk.textContent = '';
+      }
+    }
+    updateGalleryHeader();
+  });
+  btnGalleryDelete.addEventListener('click', function () {
+    var n = selectedList().length;
+    if (!n) return;
+    showConfirm(
+      '删除选中的 ' + n + ' 张照片？',
+      '系统相册中的对应照片也会一并删除，无法恢复。',
+      deleteSelectedPhotos
+    );
   });
 
   document.getElementById('btnHistory').addEventListener('click', function () {
@@ -1328,7 +1738,8 @@
     if (e.target === historyMask) historyMask.hidden = true;
   });
 
-  document.getElementById('btnStep').addEventListener('click', function () { stepNote(false); });
+  document.getElementById('btnStepDown').addEventListener('click', function () { stepNote(-1, false); });
+  document.getElementById('btnStep').addEventListener('click', function () { stepNote(1, false); });
 
   document.getElementById('btnPhotoClose').addEventListener('click', function () {
     photoView.hidden = true;
@@ -1337,6 +1748,27 @@
 
   document.getElementById('btnPhotoEdit').addEventListener('click', function () {
     if (currentPhotoUri) openEditor(currentPhotoUri);
+  });
+
+  document.getElementById('btnPhotoDelete').addEventListener('click', function () {
+    if (!currentPhotoUri) return;
+    showConfirm(
+      '删除这张照片？',
+      '系统相册中的对应照片也会一并删除，无法恢复。',
+      deleteCurrentPhoto
+    );
+  });
+
+  document.getElementById('btnConfirmCancel').addEventListener('click', closeConfirm);
+
+  confirmMask.addEventListener('click', function (e) {
+    if (e.target === confirmMask) closeConfirm();
+  });
+
+  document.getElementById('btnConfirmOk').addEventListener('click', function () {
+    var fn = confirmAction;
+    closeConfirm();
+    if (typeof fn === 'function') fn();
   });
 
   document.getElementById('btnEditCancel').addEventListener('click', closeEditor);
@@ -1400,14 +1832,107 @@
   placeInput.addEventListener('input', onInput);
   noteInput.addEventListener('input', onInput);
 
+  /* ---------- 原生取景交互：点按对焦 / 双指变焦 / 闪光灯 ---------- */
+
+  if (btnFlash) {
+    btnFlash.addEventListener('click', function (e) {
+      e.stopPropagation();
+      flashMode = nextIn(FLASH_MODES, flashMode);
+      updateFlashBtn();
+      if (useNativeCamera && typeof Native.setFlashMode === 'function') {
+        Native.setFlashMode({ mode: flashMode }).catch(function () {});
+      }
+    });
+  }
+
+  function showFocusRing(x, y) {
+    if (!focusRingEl) return;
+    focusRingEl.style.left = x + 'px';
+    focusRingEl.style.top = y + 'px';
+    focusRingEl.classList.remove('show');
+    void focusRingEl.offsetWidth;
+    focusRingEl.classList.add('show');
+  }
+
+  var zoomBadgeTimer = null;
+  function showZoomBadge(ratio) {
+    if (!zoomBadgeEl) return;
+    zoomBadgeEl.textContent = ratio.toFixed(1) + 'x';
+    zoomBadgeEl.hidden = false;
+    clearTimeout(zoomBadgeTimer);
+    zoomBadgeTimer = setTimeout(function () { zoomBadgeEl.hidden = true; }, 1200);
+  }
+
+  var pinchStartDist = 0;
+  var pinchStartZoom = 1;
+  var pinchActive = false;
+  var lastZoomSentAt = 0;
+
+  function touchDist(t1, t2) {
+    var dx = t1.clientX - t2.clientX;
+    var dy = t1.clientY - t2.clientY;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  stageEl.addEventListener('touchstart', function (e) {
+    if (!useNativeCamera || !nativeCamActive) return;
+    if (e.touches.length === 2) {
+      pinchActive = true;
+      pinchStartDist = touchDist(e.touches[0], e.touches[1]) || 1;
+      pinchStartZoom = zoomRatio;
+    }
+  }, { passive: true });
+
+  stageEl.addEventListener('touchmove', function (e) {
+    if (!useNativeCamera || !nativeCamActive || !pinchActive || e.touches.length !== 2) return;
+    if (maxZoom <= minZoom) return;
+    var dist = touchDist(e.touches[0], e.touches[1]);
+    var nextZoom = Math.max(minZoom, Math.min(maxZoom, pinchStartZoom * (dist / pinchStartDist)));
+    zoomRatio = nextZoom;
+    showZoomBadge(zoomRatio);
+    var now = Date.now();
+    if (now - lastZoomSentAt >= 40 && typeof Native.setZoom === 'function') {
+      lastZoomSentAt = now;
+      Native.setZoom({ ratio: zoomRatio }).catch(function () {});
+    }
+  }, { passive: true });
+
+  stageEl.addEventListener('touchend', function (e) {
+    if (pinchActive && e.touches.length === 0) {
+      setTimeout(function () { pinchActive = false; }, 120);
+      if (useNativeCamera && nativeCamActive && typeof Native.setZoom === 'function') {
+        Native.setZoom({ ratio: zoomRatio }).catch(function () {});
+      }
+    }
+  }, { passive: true });
+
+  stageEl.addEventListener('click', function (e) {
+    if (!useNativeCamera || !nativeCamActive || pinchActive) return;
+    if (e.target === btnFlash) return;
+    var r = stageEl.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    var lx = e.clientX - r.left;
+    var ly = e.clientY - r.top;
+    showFocusRing(lx, ly);
+    if (typeof Native.focusAt === 'function') {
+      Native.focusAt({ x: lx / r.width, y: ly / r.height }).catch(function () {});
+    }
+  });
+
   window.addEventListener('resize', function () {
     syncPreviewCanvas();
+    syncNativeBounds();
     scheduleDraw();
+    if (!resultEl.hidden) renderResultPreview();
     if (!editorEl.hidden) renderEdit();
   });
 
   window.addEventListener('orientationchange', function () {
-    setTimeout(function () { syncPreviewCanvas(); scheduleDraw(); }, 260);
+    setTimeout(function () {
+      syncPreviewCanvas();
+      syncNativeBounds();
+      scheduleDraw();
+    }, 260);
   });
 
   video.addEventListener('loadedmetadata', function () {
@@ -1424,7 +1949,7 @@
   });
 
   setInterval(function () {
-    if (!resultEl.hidden || !galleryEl.hidden || !editorEl.hidden || !stream) return;
+    if (!resultEl.hidden || !galleryEl.hidden || !editorEl.hidden || !isCameraRunning()) return;
     scheduleDraw();
   }, 1000);
 
@@ -1436,6 +1961,7 @@
 
   if (AppPlugin && typeof AppPlugin.addListener === 'function') {
     AppPlugin.addListener('backButton', function () {
+      if (!confirmMask.hidden) { closeConfirm(); return; }
       if (!editorEl.hidden) { closeEditor(); return; }
 
       if (!photoView.hidden) {
@@ -1444,7 +1970,11 @@
         return;
       }
 
-      if (!galleryEl.hidden) { galleryEl.hidden = true; return; }
+      if (!galleryEl.hidden) {
+        if (selectMode) { setSelectMode(false); return; }
+        galleryEl.hidden = true;
+        return;
+      }
       if (!historyMask.hidden) { historyMask.hidden = true; return; }
       if (!resultEl.hidden) { closeResult(); return; }
 

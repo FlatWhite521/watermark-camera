@@ -17,8 +17,11 @@
   <div id="stage">
     <video id="video" autoplay playsinline muted webkit-playsinline></video>
     <canvas id="wmPreview"></canvas>
+    <div id="focusRing"></div>
+    <div id="zoomBadge" hidden>1.0x</div>
     <div id="hud">
       <div id="status" class="status hidden"></div>
+      <button id="btnFlash" class="hud-btn" type="button" hidden>闪光 关</button>
     </div>
   </div>
 
@@ -29,7 +32,8 @@
     <div class="note-row">
       <input id="noteText" class="field" type="text" placeholder="备注（如：201）"
              maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button id="btnStep" class="mini-btn" type="button" aria-label="备注数字加一">+1</button>
+      <button id="btnStepDown" class="mini-btn step-btn" type="button" aria-label="备注数字减一">-1</button>
+      <button id="btnStep" class="mini-btn step-btn" type="button" aria-label="备注数字加一">+1</button>
       <button id="btnHistory" class="mini-btn" type="button" aria-label="备注记录">记录</button>
     </div>
 
@@ -51,12 +55,14 @@
     </div>
   </div>
 
-  <div id="flash"></div>
-
 </div>
 
+<div id="flash"></div>
+
 <div id="result" hidden>
-  <img id="preview" alt="拍摄结果">
+  <div class="result-stage">
+    <canvas id="preview"></canvas>
+  </div>
   <div class="result-actions">
     <button id="btnRetake" class="ghost" type="button">重拍</button>
     <button id="btnShare" class="ghost" type="button">分享</button>
@@ -77,11 +83,15 @@
 <div id="gallery" hidden>
   <div class="gallery-head">
     <button id="btnGalleryBack" class="mini-btn" type="button">返回</button>
-    <span class="sheet-title">我的照片</span>
-    <span id="galleryCount" class="gallery-count"></span>
+    <span id="galleryTitle" class="sheet-title">我的照片</span>
+    <button id="btnGallerySelect" class="mini-btn" type="button" hidden>选择</button>
   </div>
   <div id="galleryGrid"></div>
   <div id="galleryEmpty" class="gallery-empty" hidden>还没有拍过照片</div>
+  <div id="galleryBar" hidden>
+    <button id="btnGalleryAll" class="ghost" type="button">全选</button>
+    <button id="btnGalleryDelete" class="danger-btn" type="button" disabled>删除</button>
+  </div>
 </div>
 
 <div id="photoView" hidden>
@@ -89,6 +99,18 @@
   <div class="photo-actions">
     <button id="btnPhotoClose" class="mini-btn" type="button">关闭</button>
     <button id="btnPhotoEdit" class="mini-btn" type="button">编辑</button>
+    <button id="btnPhotoDelete" class="mini-btn danger" type="button">删除</button>
+  </div>
+</div>
+
+<div id="confirmMask" hidden>
+  <div id="confirmBox">
+    <div id="confirmTitle" class="confirm-title">删除这张照片？</div>
+    <div id="confirmDesc" class="confirm-desc">系统相册中的对应照片也会一并删除，无法恢复。</div>
+    <div class="confirm-actions">
+      <button id="btnConfirmCancel" class="ghost" type="button">取消</button>
+      <button id="btnConfirmOk" class="danger-btn" type="button">删除</button>
+    </div>
   </div>
 </div>
 

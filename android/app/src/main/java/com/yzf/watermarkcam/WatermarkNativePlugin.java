@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Matrix;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -20,8 +22,26 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.WebView;
 
+import androidx.annotation.NonNull;
+import androidx.camera.core.Camera;
+import androidx.camera.core.CameraSelector;
+import androidx.camera.core.FocusMeteringAction;
+import androidx.camera.core.ImageCapture;
+import androidx.camera.core.ImageCaptureException;
+import androidx.camera.core.ImageProxy;
+import androidx.camera.core.MeteringPoint;
+import androidx.camera.core.Preview;
+import androidx.camera.core.ZoomState;
+import androidx.camera.lifecycle.ProcessCameraProvider;
+import androidx.camera.view.PreviewView;
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+
+import com.google.common.util.concurrent.ListenableFuture;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -41,6 +61,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 原生桥：相机权限、按需定位、写系统相册、留无水印原图、内置相册与重制。
@@ -66,6 +90,428 @@ public class WatermarkNativePlugin extends Plugin {
     private static final String RAW_DIR = "raw";
     private static final int MAX_LIST = 300;
     private static final long LOCATE_TIMEOUT_MS = 15000L;
+    private static final int MAX_CAPTURE_SIDE = 2560;
+
+    /* CameraX 状态 */
+    private PreviewView previewView;
+    private ProcessCameraProvider cameraProvider;
+    private Camera activeCamera;
+    private ImageCapture imageCapture;
+    private ExecutorService cameraExecutor;
+    private int currentLensFacing = CameraSelector.LENS_FACING_BACK;
+    private String currentFlashMode = "off";
+    private float lastBoundX = 0f, lastBoundY = 0f, lastBoundW = 0f, lastBoundH = 0f;
+
+    @Override
+    protected void handleOnDestroy() {
+        super.handleOnDestroy();
+        if (cameraExecutor != null) {
+            cameraExecutor.shutdown();
+            cameraExecutor = null;
+        }
+    }
+
+    private ExecutorService ensureCameraExecutor() {
+        if (cameraExecutor == null || cameraExecutor.isShutdown()) {
+            cameraExecutor = Executors.newSingleThreadExecutor();
+        }
+        return cameraExecutor;
+    }
+
+    /* ---------------- 原生 CameraX ---------------- */
+
+    @PluginMethod
+    public void startNativeCamera(final PluginCall call) {
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            requestPermissionForAlias("camera", call, "nativeCameraPermissionCallback");
+            return;
+        }
+        doStartNativeCamera(call);
+    }
+
+    @PermissionCallback
+    private void nativeCameraPermissionCallback(PluginCall call) {
+        if (getPermissionState("camera") != PermissionState.GRANTED) {
+            call.reject("相机权限被拒绝，请在系统设置里允许本应用使用相机");
+            return;
+        }
+        doStartNativeCamera(call);
+    }
+
+    private void doStartNativeCamera(final PluginCall call) {
+        String facingStr = call.getString("facing", "environment");
+        currentLensFacing = "user".equals(facingStr)
+            ? CameraSelector.LENS_FACING_FRONT
+            : CameraSelector.LENS_FACING_BACK;
+
+        Double bx = call.getDouble("x");
+        Double by = call.getDouble("y");
+        Double bw = call.getDouble("width");
+        Double bh = call.getDouble("height");
+        if (bx != null && by != null && bw != null && bh != null && bw > 0 && bh > 0) {
+            lastBoundX = bx.floatValue();
+            lastBoundY = by.floatValue();
+            lastBoundW = bw.floatValue();
+            lastBoundH = bh.floatValue();
+        }
+
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    WebView webView = getBridge().getWebView();
+                    ViewGroup parent = (ViewGroup) webView.getParent();
+                    if (parent == null) {
+                        call.reject("无法挂载相机视图");
+                        return;
+                    }
+
+                    if (previewView == null) {
+                        previewView = new PreviewView(getContext());
+                        previewView.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+                        previewView.setScaleType(PreviewView.ScaleType.FILL_CENTER);
+                        parent.addView(previewView, 0);
+                    } else if (previewView.getParent() == null) {
+                        parent.addView(previewView, 0);
+                    }
+
+                    applyPreviewBounds();
+                    previewView.setVisibility(View.VISIBLE);
+                    webView.setBackgroundColor(Color.TRANSPARENT);
+
+                    final ListenableFuture<ProcessCameraProvider> future =
+                        ProcessCameraProvider.getInstance(getContext());
+                    future.addListener(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                cameraProvider = future.get();
+                                bindCameraUseCases(call);
+                            } catch (Throwable e) {
+                                call.reject("相机启动失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+                            }
+                        }
+                    }, ContextCompat.getMainExecutor(getContext()));
+                } catch (Throwable e) {
+                    call.reject("相机初始化失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+                }
+            }
+        });
+    }
+
+    private void bindCameraUseCases(PluginCall call) {
+        if (cameraProvider == null || previewView == null) {
+            call.reject("相机未就绪");
+            return;
+        }
+        try {
+            cameraProvider.unbindAll();
+
+            CameraSelector selector = new CameraSelector.Builder()
+                .requireLensFacing(currentLensFacing)
+                .build();
+
+            Preview preview = new Preview.Builder().build();
+            preview.setSurfaceProvider(previewView.getSurfaceProvider());
+
+            imageCapture = new ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .build();
+
+            activeCamera = cameraProvider.bindToLifecycle(
+                getActivity(), selector, preview, imageCapture);
+
+            applyFlashState();
+
+            float minZoom = 1f;
+            float maxZoom = 1f;
+            ZoomState zs = activeCamera.getCameraInfo().getZoomState().getValue();
+            if (zs != null) {
+                minZoom = zs.getMinZoomRatio();
+                maxZoom = zs.getMaxZoomRatio();
+            }
+            boolean hasFlash = activeCamera.getCameraInfo().hasFlashUnit();
+
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("minZoom", (double) minZoom);
+            ret.put("maxZoom", (double) maxZoom);
+            ret.put("hasFlash", hasFlash);
+            call.resolve(ret);
+        } catch (Throwable e) {
+            call.reject("绑定镜头失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+        }
+    }
+
+    private void applyPreviewBounds() {
+        if (previewView == null) return;
+        float density = getContext().getResources().getDisplayMetrics().density;
+        ViewGroup.LayoutParams rawLp = previewView.getLayoutParams();
+        if (rawLp instanceof ViewGroup.MarginLayoutParams) {
+            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) rawLp;
+            if (lastBoundW > 0 && lastBoundH > 0) {
+                lp.width = Math.max(1, Math.round(lastBoundW * density));
+                lp.height = Math.max(1, Math.round(lastBoundH * density));
+                lp.leftMargin = Math.round(lastBoundX * density);
+                lp.topMargin = Math.round(lastBoundY * density);
+            } else {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                lp.leftMargin = 0;
+                lp.topMargin = 0;
+            }
+            previewView.setLayoutParams(lp);
+        }
+    }
+
+    @PluginMethod
+    public void setCameraBounds(final PluginCall call) {
+        Double bx = call.getDouble("x");
+        Double by = call.getDouble("y");
+        Double bw = call.getDouble("width");
+        Double bh = call.getDouble("height");
+        if (bx != null && by != null && bw != null && bh != null && bw > 0 && bh > 0) {
+            lastBoundX = bx.floatValue();
+            lastBoundY = by.floatValue();
+            lastBoundW = bw.floatValue();
+            lastBoundH = bh.floatValue();
+            getActivity().runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    applyPreviewBounds();
+                }
+            });
+        }
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void stopNativeCamera(final PluginCall call) {
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (activeCamera != null && activeCamera.getCameraInfo().hasFlashUnit()) {
+                        activeCamera.getCameraControl().enableTorch(false);
+                    }
+                    if (cameraProvider != null) {
+                        cameraProvider.unbindAll();
+                    }
+                    activeCamera = null;
+                    imageCapture = null;
+                    if (previewView != null) {
+                        previewView.setVisibility(View.GONE);
+                    }
+                    WebView webView = getBridge().getWebView();
+                    if (webView != null) {
+                        webView.setBackgroundColor(Color.BLACK);
+                    }
+                } catch (Throwable ignored) {}
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void focusAt(final PluginCall call) {
+        final double nx = call.getDouble("x", 0.5);
+        final double ny = call.getDouble("y", 0.5);
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (activeCamera == null || previewView == null) {
+                    call.resolve(new JSObject());
+                    return;
+                }
+                int w = previewView.getWidth();
+                int h = previewView.getHeight();
+                if (w <= 0 || h <= 0) {
+                    call.resolve(new JSObject());
+                    return;
+                }
+                try {
+                    float px = (float) Math.max(0.0, Math.min(1.0, nx)) * w;
+                    float py = (float) Math.max(0.0, Math.min(1.0, ny)) * h;
+                    MeteringPoint pt = previewView.getMeteringPointFactory().createPoint(px, py);
+                    FocusMeteringAction action = new FocusMeteringAction.Builder(
+                        pt,
+                        FocusMeteringAction.FLAG_AF | FocusMeteringAction.FLAG_AE | FocusMeteringAction.FLAG_AWB
+                    ).setAutoCancelDuration(3, TimeUnit.SECONDS).build();
+                    activeCamera.getCameraControl().startFocusAndMetering(action);
+                } catch (Throwable ignored) {}
+                JSObject ret = new JSObject();
+                ret.put("ok", true);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void setFlashMode(final PluginCall call) {
+        final String mode = call.getString("mode", "off");
+        currentFlashMode = mode;
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                applyFlashState();
+                JSObject ret = new JSObject();
+                ret.put("mode", currentFlashMode);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    private void applyFlashState() {
+        if (activeCamera == null || imageCapture == null) return;
+        boolean hasFlash = activeCamera.getCameraInfo().hasFlashUnit();
+        if (!hasFlash) {
+            imageCapture.setFlashMode(ImageCapture.FLASH_MODE_OFF);
+            return;
+        }
+        try {
+            if ("torch".equals(currentFlashMode)) {
+                imageCapture.setFlashMode(ImageCapture.FLASH_MODE_OFF);
+                activeCamera.getCameraControl().enableTorch(true);
+            } else {
+                activeCamera.getCameraControl().enableTorch(false);
+                if ("on".equals(currentFlashMode)) {
+                    imageCapture.setFlashMode(ImageCapture.FLASH_MODE_ON);
+                } else if ("auto".equals(currentFlashMode)) {
+                    imageCapture.setFlashMode(ImageCapture.FLASH_MODE_AUTO);
+                } else {
+                    imageCapture.setFlashMode(ImageCapture.FLASH_MODE_OFF);
+                }
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    @PluginMethod
+    public void setZoom(final PluginCall call) {
+        final double req = call.getDouble("ratio", 1.0);
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                double applied = 1.0;
+                if (activeCamera != null) {
+                    ZoomState zs = activeCamera.getCameraInfo().getZoomState().getValue();
+                    float minZ = zs != null ? zs.getMinZoomRatio() : 1f;
+                    float maxZ = zs != null ? zs.getMaxZoomRatio() : 1f;
+                    float target = (float) Math.max(minZ, Math.min(maxZ, req));
+                    try {
+                        activeCamera.getCameraControl().setZoomRatio(target);
+                        applied = target;
+                    } catch (Throwable ignored) {}
+                }
+                JSObject ret = new JSObject();
+                ret.put("ratio", applied);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void takeNativePhoto(final PluginCall call) {
+        if (imageCapture == null || previewView == null) {
+            call.reject("相机还没准备好");
+            return;
+        }
+
+        final float targetRatio = (previewView.getWidth() > 0 && previewView.getHeight() > 0)
+            ? ((float) previewView.getWidth() / (float) previewView.getHeight())
+            : 0f;
+        final boolean mirrorFront = (currentLensFacing == CameraSelector.LENS_FACING_FRONT);
+
+        imageCapture.takePicture(
+            ensureCameraExecutor(),
+            new ImageCapture.OnImageCapturedCallback() {
+                @Override
+                public void onCaptureSuccess(@NonNull ImageProxy image) {
+                    byte[] bytes;
+                    int rotation;
+                    try {
+                        rotation = image.getImageInfo().getRotationDegrees();
+                        ByteBuffer buf = image.getPlanes()[0].getBuffer();
+                        bytes = new byte[buf.remaining()];
+                        buf.get(bytes);
+                    } finally {
+                        image.close();
+                    }
+                    try {
+                        Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                        if (bmp == null) {
+                            call.reject("照片解码失败");
+                            return;
+                        }
+
+                        if (rotation != 0 || mirrorFront) {
+                            Matrix m = new Matrix();
+                            if (rotation != 0) m.postRotate(rotation);
+                            if (mirrorFront) m.postScale(-1f, 1f);
+                            Bitmap rotated = Bitmap.createBitmap(
+                                bmp, 0, 0, bmp.getWidth(), bmp.getHeight(), m, true);
+                            if (rotated != bmp) bmp.recycle();
+                            bmp = rotated;
+                        }
+
+                        /* 按取景框宽高比精确中心裁切，与预览所见即所得 */
+                        if (targetRatio > 0f) {
+                            int bw = bmp.getWidth();
+                            int bh = bmp.getHeight();
+                            float srcRatio = (float) bw / (float) bh;
+                            int cx = 0, cy = 0, cw = bw, ch = bh;
+                            if (srcRatio > targetRatio) {
+                                cw = Math.max(1, Math.round(bh * targetRatio));
+                                cx = Math.max(0, (bw - cw) / 2);
+                            } else if (srcRatio < targetRatio) {
+                                ch = Math.max(1, Math.round(bw / targetRatio));
+                                cy = Math.max(0, (bh - ch) / 2);
+                            }
+                            if (cw != bw || ch != bh) {
+                                Bitmap cropped = Bitmap.createBitmap(bmp, cx, cy, cw, ch);
+                                if (cropped != bmp) bmp.recycle();
+                                bmp = cropped;
+                            }
+                        }
+
+                        int longest = Math.max(bmp.getWidth(), bmp.getHeight());
+                        if (longest > MAX_CAPTURE_SIDE) {
+                            float s = (float) MAX_CAPTURE_SIDE / longest;
+                            Bitmap scaled = Bitmap.createScaledBitmap(
+                                bmp,
+                                Math.max(1, Math.round(bmp.getWidth() * s)),
+                                Math.max(1, Math.round(bmp.getHeight() * s)),
+                                true);
+                            if (scaled != bmp) bmp.recycle();
+                            bmp = scaled;
+                        }
+
+                        int outW = bmp.getWidth();
+                        int outH = bmp.getHeight();
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 94, bos);
+                        bmp.recycle();
+
+                        JSObject ret = new JSObject();
+                        ret.put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+                        ret.put("width", outW);
+                        ret.put("height", outH);
+                        call.resolve(ret);
+                    } catch (Throwable e) {
+                        call.reject("处理照片失败：" + (e.getMessage() == null ? "未知错误" : e.getMessage()));
+                    }
+                }
+
+                @Override
+                public void onError(@NonNull ImageCaptureException exception) {
+                    call.reject("拍照失败：" + (exception.getMessage() == null ? "未知错误" : exception.getMessage()));
+                }
+            }
+        );
+    }
 
     /* ---------------- 权限 ---------------- */
 
@@ -637,6 +1083,142 @@ public class WatermarkNativePlugin extends Plugin {
                 call.resolve(ret);
             }
         });
+    }
+
+    @PluginMethod
+    public void deletePhoto(final PluginCall call) {
+        final String uriStr = call.getString("uri", "");
+        if (uriStr.isEmpty()) {
+            call.reject("缺少图片地址");
+            return;
+        }
+        getBridge().execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    java.util.List<String> list = new java.util.ArrayList<>();
+                    list.add(uriStr);
+                    int deleted = performBatchDelete(list);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("deleted", deleted);
+                    call.resolve(ret);
+                } catch (SecurityException se) {
+                    call.reject("没有权限删除这张照片");
+                } catch (Throwable e) {
+                    call.reject(e.getMessage() == null ? "删除失败" : e.getMessage());
+                }
+            }
+        });
+    }
+
+    @PluginMethod
+    public void deletePhotos(final PluginCall call) {
+        final JSArray arr = call.getArray("uris");
+        if (arr == null || arr.length() == 0) {
+            call.reject("未选择照片");
+            return;
+        }
+        final java.util.List<String> list = new java.util.ArrayList<>();
+        for (int i = 0; i < arr.length(); i++) {
+            String u = arr.optString(i, "");
+            if (!u.isEmpty()) list.add(u);
+        }
+        if (list.isEmpty()) {
+            call.reject("未选择照片");
+            return;
+        }
+        getBridge().execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    int deleted = performBatchDelete(list);
+                    JSObject ret = new JSObject();
+                    ret.put("ok", true);
+                    ret.put("deleted", deleted);
+                    call.resolve(ret);
+                } catch (SecurityException se) {
+                    call.reject("没有权限删除部分照片");
+                } catch (Throwable e) {
+                    call.reject(e.getMessage() == null ? "批量删除失败" : e.getMessage());
+                }
+            }
+        });
+    }
+
+    private int performBatchDelete(java.util.List<String> uris) {
+        java.util.Set<String> toRemove = new java.util.HashSet<>();
+        for (String uriStr : uris) {
+            Uri uri = Uri.parse(uriStr);
+            if ("file".equalsIgnoreCase(uri.getScheme())) {
+                String path = uri.getPath();
+                if (path != null) {
+                    File f = new File(path);
+                    if (f.exists()) f.delete();
+                    MediaScannerConnection.scanFile(
+                        getContext(), new String[] { path },
+                        new String[] { "image/jpeg" }, null);
+                }
+                toRemove.add(uriStr);
+            } else {
+                try {
+                    getContext().getContentResolver().delete(uri, null, null);
+                    toRemove.add(uriStr);
+                } catch (IllegalArgumentException ignored) {
+                    // 照片可能已在系统相册中被删除，继续清理本地索引
+                    toRemove.add(uriStr);
+                }
+            }
+        }
+
+        java.util.Set<String> candidateRaws = removeManyFromIndex(toRemove);
+        for (String rawName : candidateRaws) {
+            if (rawName != null && !rawName.isEmpty() && !isRawReferenced(rawName)) {
+                File rawFile = new File(rawDir(), rawName);
+                if (rawFile.exists()) rawFile.delete();
+            }
+        }
+        return toRemove.size();
+    }
+
+    private java.util.Set<String> removeManyFromIndex(java.util.Set<String> uris) {
+        java.util.Set<String> removedRaws = new java.util.HashSet<>();
+        try {
+            JSONArray arr = readIndex();
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                Object o = arr.opt(i);
+                if (o instanceof String) {
+                    if (uris.contains(o)) continue;
+                    next.put(o);
+                } else {
+                    JSONObject ob = arr.optJSONObject(i);
+                    if (ob == null) continue;
+                    String u = ob.optString("uri", "");
+                    if (uris.contains(u)) {
+                        String raw = ob.optString("raw", "");
+                        if (!raw.isEmpty()) removedRaws.add(raw);
+                        continue;
+                    }
+                    next.put(ob);
+                }
+            }
+            prefs().edit().putString(KEY_INDEX, next.toString()).apply();
+        } catch (Throwable ignored) {}
+        return removedRaws;
+    }
+
+    private boolean isRawReferenced(String rawName) {
+        try {
+            JSONArray arr = readIndex();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject ob = arr.optJSONObject(i);
+                if (ob != null && rawName.equals(ob.optString("raw", ""))) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     /** 读取并缩放为 base64 JPEG，用于在网页里显示 */

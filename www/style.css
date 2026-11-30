@@ -34,6 +34,59 @@ html, body {
   background: #000;
 }
 
+html.native-cam,
+html.native-cam body,
+html.native-cam #viewfinder,
+html.native-cam #stage {
+  background: transparent;
+}
+
+html.native-cam #video {
+  display: none;
+}
+
+#focusRing {
+  position: absolute;
+  width: 66px;
+  height: 66px;
+  margin-left: -33px;
+  margin-top: -33px;
+  border: 2px solid #f7d046;
+  border-radius: 10px;
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(1.35);
+}
+
+#focusRing.show {
+  animation: focusPop 0.9s ease-out forwards;
+}
+
+@keyframes focusPop {
+  0% { opacity: 0.95; transform: scale(1.35); }
+  22% { opacity: 1; transform: scale(1); }
+  75% { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.96); }
+}
+
+#zoomBadge {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+#zoomBadge[hidden] { display: none; }
+
 #video {
   position: absolute;
   inset: 0;
@@ -41,6 +94,10 @@ html, body {
   height: 100%;
   object-fit: cover;
   display: block;
+}
+
+#video.mirror {
+  transform: scaleX(-1);
 }
 
 #wmPreview {
@@ -56,8 +113,33 @@ html, body {
   top: 0;
   left: 0;
   right: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
   padding: calc(env(safe-area-inset-top) + 10px) 14px 10px;
   pointer-events: none;
+}
+
+.hud-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+  padding: 6px 12px;
+  font-size: 12px;
+  font-family: inherit;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.hud-btn[hidden] { display: none; }
+.hud-btn.on {
+  color: #0b0b0b;
+  background: #f2d14b;
+  border-color: #f2d14b;
 }
 
 .status {
@@ -126,6 +208,11 @@ html, body {
 
 .mini-btn:active { background: rgba(255, 255, 255, 0.3); }
 .mini-btn:disabled { opacity: 0.35; }
+
+.step-btn {
+  min-width: 40px;
+  padding: 0 8px;
+}
 
 #chips {
   display: flex;
@@ -206,11 +293,17 @@ html, body {
 
 #result[hidden] { display: none; }
 
-#preview {
-  flex: 1;
-  width: 100%;
-  object-fit: contain;
+.result-stage {
+  flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+#preview {
+  display: block;
 }
 
 .result-actions {
@@ -384,6 +477,71 @@ html, body {
   text-align: center;
 }
 
+.gallery-cell .check-mark {
+  display: none;
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.88);
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  text-align: center;
+  pointer-events: none;
+}
+
+#gallery.selecting .gallery-cell .check-mark {
+  display: block;
+}
+
+#gallery.selecting .gallery-cell.selected {
+  outline: 2px solid #2f7cf6;
+  outline-offset: -2px;
+}
+
+#gallery.selecting .gallery-cell.selected::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgba(47, 124, 246, 0.22);
+  pointer-events: none;
+}
+
+#gallery.selecting .gallery-cell.selected .check-mark {
+  background: #2f7cf6;
+  border-color: #2f7cf6;
+}
+
+#galleryBar {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 12px;
+  padding: 12px 14px calc(env(safe-area-inset-bottom) + 14px);
+  background: #141414;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#galleryBar[hidden] { display: none; }
+
+#galleryBar button {
+  flex: 1;
+  padding: 13px;
+  font-size: 15px;
+  font-family: inherit;
+  border-radius: 12px;
+  border: none;
+  cursor: pointer;
+}
+
+#galleryBar button:disabled {
+  opacity: 0.4;
+}
+
 #photoView {
   position: fixed;
   inset: 0;
@@ -410,8 +568,80 @@ html, body {
 }
 
 #photoView .mini-btn {
+  flex: 1 1 0;
+  max-width: 120px;
   height: 42px;
-  min-width: 110px;
+  min-width: 84px;
+}
+
+.mini-btn.danger {
+  background: rgba(205, 45, 45, 0.82);
+  border-color: rgba(255, 110, 110, 0.35);
+}
+
+.mini-btn.danger:active {
+  background: rgba(225, 55, 55, 0.95);
+}
+
+#confirmMask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 55;
+}
+
+#confirmMask[hidden] { display: none; }
+
+#confirmBox {
+  width: 100%;
+  max-width: 300px;
+  background: #1b1b1b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 18px 16px 14px;
+}
+
+.confirm-title {
+  font-size: 16px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.confirm-desc {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.65);
+  text-align: center;
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.confirm-actions button {
+  flex: 1;
+  padding: 11px;
+  font-size: 14px;
+  font-family: inherit;
+  border-radius: 10px;
+  border: none;
+  cursor: pointer;
+}
+
+.danger-btn {
+  background: #d93636;
+  color: #fff;
+}
+
+.danger-btn:active {
+  background: #b82828;
 }
 
 #editor {
@@ -514,12 +744,12 @@ html, body {
 #toast.error { background: rgba(180, 30, 30, 0.92); }
 
 #flash {
-  position: absolute;
+  position: fixed;
   inset: 0;
   background: #fff;
   opacity: 0;
   pointer-events: none;
-  z-index: 5;
+  z-index: 20;
 }
 
 #flash.on {
