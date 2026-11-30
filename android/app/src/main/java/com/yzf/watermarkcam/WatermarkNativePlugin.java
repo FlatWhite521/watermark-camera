@@ -6,10 +6,14 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Matrix;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -88,16 +92,124 @@ public class WatermarkNativePlugin extends Plugin {
     private static final String KEY_INDEX = "index";
     private static final String ALBUM = "水印相机";
     private static final String RAW_DIR = "raw";
-    private static final int MAX_LIST = 300;
+    private static final int MAX_LIST = 1000;
+    private static final int MAX_RAW_FILES = 300;
     private static final long LOCATE_TIMEOUT_MS = 15000L;
-    private static final int MAX_CAPTURE_SIDE = 2560;
+    private static final int MAX_CAPTURE_SIDE = 2048;
+
+    private static volatile WatermarkNativePlugin instance;
+    private volatile boolean volumeShutterActive = false;
+    private volatile byte[] pendingRawBytes = null;
+
+    public static WatermarkNativePlugin getInstance() {
+        return instance;
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        instance = this;
+    }
+
+    public boolean shouldInterceptVolumeKey() {
+        return volumeShutterActive;
+    }
+
+    public void emitVolumeShutter() {
+        notifyListeners("volumeShutter", new JSObject());
+    }
+
+    @PluginMethod
+    public void setVolumeShutter(PluginCall call) {
+        volumeShutterActive = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        JSObject ret = new JSObject();
+        ret.put("enabled", volumeShutterActive);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void setOrientation(final PluginCall call) {
+        final String mode = call.getString("mode", "portrait");
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if ("landscape".equals(mode)) {
+                    getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+                } else {
+                    getActivity().setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                }
+                new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        rebindCameraForRotation();
+                    }
+                }, 280L);
+                JSObject ret = new JSObject();
+                ret.put("mode", mode);
+                call.resolve(ret);
+            }
+        });
+    }
+
+    private int currentDisplayRotation() {
+        try {
+            if (previewView != null && previewView.getDisplay() != null) {
+                return previewView.getDisplay().getRotation();
+            }
+            if (getActivity() != null && getActivity().getWindowManager() != null
+                && getActivity().getWindowManager().getDefaultDisplay() != null) {
+                return getActivity().getWindowManager().getDefaultDisplay().getRotation();
+            }
+        } catch (Throwable ignored) {}
+        return android.view.Surface.ROTATION_0;
+    }
+
+    private void syncCameraRotation() {
+        int rot = currentDisplayRotation();
+        if (previewUseCase != null) {
+            previewUseCase.setTargetRotation(rot);
+        }
+        if (imageCapture != null) {
+            imageCapture.setTargetRotation(rot);
+        }
+    }
+
+    private void rebindCameraForRotation() {
+        if (cameraProvider == null || previewView == null || activeCamera == null) {
+            syncCameraRotation();
+            return;
+        }
+        try {
+            applyPreviewBounds();
+            cameraProvider.unbindAll();
+            CameraSelector selector = new CameraSelector.Builder()
+                .requireLensFacing(currentLensFacing)
+                .build();
+            int rot = currentDisplayRotation();
+            previewUseCase = new Preview.Builder()
+                .setTargetRotation(rot)
+                .build();
+            previewUseCase.setSurfaceProvider(previewView.getSurfaceProvider());
+            imageCapture = new ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setTargetRotation(rot)
+                .build();
+            activeCamera = cameraProvider.bindToLifecycle(
+                getActivity(), selector, previewUseCase, imageCapture);
+            applyFlashState();
+        } catch (Throwable ignored) {
+            syncCameraRotation();
+        }
+    }
 
     /* CameraX 状态 */
     private PreviewView previewView;
     private ProcessCameraProvider cameraProvider;
     private Camera activeCamera;
+    private Preview previewUseCase;
     private ImageCapture imageCapture;
     private ExecutorService cameraExecutor;
+    private ExecutorService ioExecutor;
     private int currentLensFacing = CameraSelector.LENS_FACING_BACK;
     private String currentFlashMode = "off";
     private float lastBoundX = 0f, lastBoundY = 0f, lastBoundW = 0f, lastBoundH = 0f;
@@ -105,9 +217,14 @@ public class WatermarkNativePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         super.handleOnDestroy();
+        if (instance == this) instance = null;
         if (cameraExecutor != null) {
             cameraExecutor.shutdown();
             cameraExecutor = null;
+        }
+        if (ioExecutor != null) {
+            ioExecutor.shutdown();
+            ioExecutor = null;
         }
     }
 
@@ -116,6 +233,13 @@ public class WatermarkNativePlugin extends Plugin {
             cameraExecutor = Executors.newSingleThreadExecutor();
         }
         return cameraExecutor;
+    }
+
+    private ExecutorService ensureIoExecutor() {
+        if (ioExecutor == null || ioExecutor.isShutdown()) {
+            ioExecutor = Executors.newSingleThreadExecutor();
+        }
+        return ioExecutor;
     }
 
     /* ---------------- 原生 CameraX ---------------- */
@@ -211,15 +335,19 @@ public class WatermarkNativePlugin extends Plugin {
                 .requireLensFacing(currentLensFacing)
                 .build();
 
-            Preview preview = new Preview.Builder().build();
-            preview.setSurfaceProvider(previewView.getSurfaceProvider());
+            int rot = currentDisplayRotation();
+            previewUseCase = new Preview.Builder()
+                .setTargetRotation(rot)
+                .build();
+            previewUseCase.setSurfaceProvider(previewView.getSurfaceProvider());
 
             imageCapture = new ImageCapture.Builder()
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                .setTargetRotation(rot)
                 .build();
 
             activeCamera = cameraProvider.bindToLifecycle(
-                getActivity(), selector, preview, imageCapture);
+                getActivity(), selector, previewUseCase, imageCapture);
 
             applyFlashState();
 
@@ -420,6 +548,8 @@ public class WatermarkNativePlugin extends Plugin {
             return;
         }
 
+        syncCameraRotation();
+
         final float targetRatio = (previewView.getWidth() > 0 && previewView.getHeight() > 0)
             ? ((float) previewView.getWidth() / (float) previewView.getHeight())
             : 0f;
@@ -492,11 +622,28 @@ public class WatermarkNativePlugin extends Plugin {
                         int outW = bmp.getWidth();
                         int outH = bmp.getHeight();
                         ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                        bmp.compress(Bitmap.CompressFormat.JPEG, 94, bos);
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 92, bos);
+                        byte[] rawJpeg = bos.toByteArray();
+                        pendingRawBytes = rawJpeg;
+
+                        /* 仅生成轻量预览图传给 WebView，大幅提速并省内存 */
+                        int previewMax = 960;
+                        Bitmap prevBmp = bmp;
+                        if (Math.max(outW, outH) > previewMax) {
+                            float ps = (float) previewMax / Math.max(outW, outH);
+                            prevBmp = Bitmap.createScaledBitmap(
+                                bmp,
+                                Math.max(1, Math.round(outW * ps)),
+                                Math.max(1, Math.round(outH * ps)),
+                                true);
+                        }
+                        ByteArrayOutputStream prevBos = new ByteArrayOutputStream();
+                        prevBmp.compress(Bitmap.CompressFormat.JPEG, 82, prevBos);
+                        if (prevBmp != bmp) prevBmp.recycle();
                         bmp.recycle();
 
                         JSObject ret = new JSObject();
-                        ret.put("data", Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP));
+                        ret.put("preview", Base64.encodeToString(prevBos.toByteArray(), Base64.NO_WRAP));
                         ret.put("width", outW);
                         ret.put("height", outH);
                         call.resolve(ret);
@@ -730,46 +877,208 @@ public class WatermarkNativePlugin extends Plugin {
         }
     }
 
+    /* ---------------- 原生合并透明水印层并保存/分享 ---------------- */
+
+    @PluginMethod
+    public void saveWithOverlay(final PluginCall call) {
+        final String overlayB64 = call.getString("overlayBase64", "");
+        final String name = call.getString("fileName", "WM.jpg");
+        final String place = call.getString("place", "");
+        final String note = call.getString("note", "");
+        final String time = call.getString("time", "");
+        final boolean doShare = Boolean.TRUE.equals(call.getBoolean("share", false));
+        final boolean skipSave = Boolean.TRUE.equals(call.getBoolean("skipSave", false));
+
+        final byte[] rawBytes = pendingRawBytes;
+        if (rawBytes == null || rawBytes.length == 0) {
+            call.reject("没有可保存的照片数据");
+            return;
+        }
+        if (overlayB64 == null || overlayB64.isEmpty()) {
+            call.reject("缺少水印图层");
+            return;
+        }
+
+        /* 非分享模式立即返回，由后台独立 IO 队列顺序落盘，前台零等待 */
+        if (!doShare) {
+            JSObject fastRet = new JSObject();
+            fastRet.put("ok", true);
+            fastRet.put("message", "已保存到相册");
+            call.resolve(fastRet);
+        }
+
+        ensureIoExecutor().execute(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap baseBmp = null;
+                Bitmap overlayBmp = null;
+                try {
+                    BitmapFactory.Options opts = new BitmapFactory.Options();
+                    opts.inMutable = true;
+                    baseBmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.length, opts);
+                    if (baseBmp == null) {
+                        if (doShare) call.reject("原图解码失败");
+                        return;
+                    }
+
+                    byte[] overlayBytes = Base64.decode(overlayB64, Base64.DEFAULT);
+                    overlayBmp = BitmapFactory.decodeByteArray(overlayBytes, 0, overlayBytes.length);
+                    if (overlayBmp != null) {
+                        Canvas canvas = new Canvas(baseBmp);
+                        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                        Rect dst = new Rect(0, 0, baseBmp.getWidth(), baseBmp.getHeight());
+                        canvas.drawBitmap(overlayBmp, null, dst, paint);
+                        overlayBmp.recycle();
+                        overlayBmp = null;
+                    }
+
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    baseBmp.compress(Bitmap.CompressFormat.JPEG, 92, bos);
+                    baseBmp.recycle();
+                    baseBmp = null;
+
+                    byte[] merged = bos.toByteArray();
+
+                    if (!skipSave) {
+                        Uri uri = writeToGallery(merged, name);
+                        String uriStr = uri == null ? "" : uri.toString();
+                        String savedRaw = "";
+                        try {
+                            saveRawFile(rawBytes, name);
+                            savedRaw = name;
+                        } catch (Throwable ignored) {}
+                        if (!uriStr.isEmpty()) {
+                            rememberPhoto(uriStr, savedRaw, place, note, time);
+                        }
+                    }
+
+                    if (doShare) {
+                        shareBytes(merged, name);
+                        JSObject ret = new JSObject();
+                        ret.put("ok", true);
+                        ret.put("message", "已打开分享");
+                        call.resolve(ret);
+                    }
+                } catch (Throwable t) {
+                    if (doShare) {
+                        call.reject(t.getMessage() == null ? "处理失败" : t.getMessage());
+                    }
+                } finally {
+                    if (overlayBmp != null && !overlayBmp.isRecycled()) overlayBmp.recycle();
+                    if (baseBmp != null && !baseBmp.isRecycled()) baseBmp.recycle();
+                }
+            }
+        });
+    }
+
+    private void shareBytes(byte[] data, String name) throws Exception {
+        File dir = new File(getContext().getCacheDir(), "share");
+        if (!dir.exists() && !dir.mkdirs()) throw new Exception("无法创建临时目录");
+
+        File[] olds = dir.listFiles();
+        if (olds != null) {
+            for (File f : olds) {
+                if (!f.getName().equals(name)) f.delete();
+            }
+        }
+
+        File out = new File(dir, name);
+        FileOutputStream fos = null;
+        try {
+            fos = new FileOutputStream(out);
+            fos.write(data);
+            fos.flush();
+        } finally {
+            if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
+        }
+
+        Uri uri = FileProvider.getUriForFile(
+            getContext(),
+            getContext().getPackageName() + ".fileprovider",
+            out
+        );
+
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("image/jpeg");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        send.setClipData(android.content.ClipData.newRawUri("", uri));
+
+        final Intent chooser = Intent.createChooser(send, "分享照片");
+        getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                getActivity().startActivity(chooser);
+            }
+        });
+    }
+
     /* ---------------- 存相册 ---------------- */
 
     @PluginMethod
-    public void saveImage(PluginCall call) {
-        String b64 = call.getString("base64");
-        String name = call.getString("fileName", "WM.jpg");
+    public void saveImage(final PluginCall call) {
+        final String b64 = call.getString("base64");
+        final String name = call.getString("fileName", "WM.jpg");
 
         if (b64 == null || b64.isEmpty()) {
             call.reject("缺少图片数据");
             return;
         }
 
-        byte[] data;
-        try {
-            data = Base64.decode(b64, Base64.DEFAULT);
-        } catch (Throwable t) {
-            call.reject("图片数据解码失败：" + t.getMessage());
-            return;
+        final String rawRef = call.getString("rawRef", "");
+        final boolean usePendingRaw = Boolean.TRUE.equals(call.getBoolean("usePendingRaw", false));
+        final String place = call.getString("place", "");
+        final String note = call.getString("note", "");
+        final String time = call.getString("time", "");
+        final boolean fastReturn = Boolean.TRUE.equals(call.getBoolean("fastReturn", false));
+        final byte[] cachedRaw = usePendingRaw ? pendingRawBytes : null;
+        if (usePendingRaw) pendingRawBytes = null;
+
+        if (fastReturn) {
+            JSObject fastRet = new JSObject();
+            fastRet.put("uri", "");
+            fastRet.put("message", "已保存到相册");
+            call.resolve(fastRet);
         }
 
-        String rawRef = call.getString("rawRef", "");
-        String place = call.getString("place", "");
-        String note = call.getString("note", "");
-        String time = call.getString("time", "");
+        ensureIoExecutor().execute(new Runnable() {
+            @Override
+            public void run() {
+                byte[] data;
+                try {
+                    data = Base64.decode(b64, Base64.DEFAULT);
+                } catch (Throwable t) {
+                    if (!fastReturn) call.reject("图片数据解码失败：" + t.getMessage());
+                    return;
+                }
 
-        try {
-            Uri uri = writeToGallery(data, name);
-            String uriStr = uri == null ? "" : uri.toString();
+                try {
+                    Uri uri = writeToGallery(data, name);
+                    String uriStr = uri == null ? "" : uri.toString();
 
-            if (!uriStr.isEmpty()) {
-                rememberPhoto(uriStr, rawRef == null ? "" : rawRef, place, note, time);
+                    String finalRaw = rawRef == null ? "" : rawRef;
+                    if (cachedRaw != null && cachedRaw.length > 0) {
+                        try {
+                            saveRawFile(cachedRaw, name);
+                            finalRaw = name;
+                        } catch (Throwable ignored) {}
+                    }
+
+                    if (!uriStr.isEmpty()) {
+                        rememberPhoto(uriStr, finalRaw, place, note, time);
+                    }
+
+                    if (!fastReturn) {
+                        JSObject ret = new JSObject();
+                        ret.put("uri", uriStr);
+                        ret.put("message", "已保存到相册");
+                        call.resolve(ret);
+                    }
+                } catch (Throwable t) {
+                    if (!fastReturn) call.reject(t.getMessage() == null ? "保存失败" : t.getMessage());
+                }
             }
-
-            JSObject ret = new JSObject();
-            ret.put("uri", uriStr);
-            ret.put("message", "已保存到相册");
-            call.resolve(ret);
-        } catch (Throwable t) {
-            call.reject(t.getMessage() == null ? "保存失败" : t.getMessage());
-        }
+        });
     }
 
     /* 原图单独存：成片已经落盘，这一步失败也不影响照片，只是不能重制 */
@@ -873,16 +1182,16 @@ public class WatermarkNativePlugin extends Plugin {
             if (fos != null) { try { fos.close(); } catch (Throwable ignored) {} }
         }
 
-        /* 只留最近 300 份，防止占满存储 */
+        /* 只留最近 300 份原图，防止占满存储 */
         File[] all = dir.listFiles();
-        if (all != null && all.length > MAX_LIST) {
+        if (all != null && all.length > MAX_RAW_FILES) {
             java.util.Arrays.sort(all, new java.util.Comparator<File>() {
                 @Override
                 public int compare(File a, File b) {
                     return Long.compare(a.lastModified(), b.lastModified());
                 }
             });
-            for (int i = 0; i < all.length - MAX_LIST; i++) all[i].delete();
+            for (int i = 0; i < all.length - MAX_RAW_FILES; i++) all[i].delete();
         }
     }
 
@@ -1015,15 +1324,20 @@ public class WatermarkNativePlugin extends Plugin {
 
     @PluginMethod
     public void listPhotos(final PluginCall call) {
+        final int offset = Math.max(0, call.getInt("offset", 0));
+        final int limit = Math.max(1, Math.min(60, call.getInt("limit", 30)));
+        final String query = call.getString("query", "").trim().toLowerCase(java.util.Locale.ROOT);
+
         getBridge().execute(new Runnable() {
             @Override
             public void run() {
                 JSArray photos = new JSArray();
+                int matched = 0;
+                boolean hasMore = false;
                 try {
                     JSONArray arr = readIndex();
-                    int count = 0;
 
-                    for (int i = 0; i < arr.length() && count < 30; i++) {
+                    for (int i = 0; i < arr.length(); i++) {
                         Object o = arr.opt(i);
                         String u, raw = "", place = "", note = "", time = "";
 
@@ -1041,6 +1355,22 @@ public class WatermarkNativePlugin extends Plugin {
 
                         if (u.isEmpty()) continue;
 
+                        if (!query.isEmpty()) {
+                            String hay = (place + " " + note).toLowerCase(java.util.Locale.ROOT);
+                            if (!hay.contains(query)) continue;
+                        }
+
+                        if (matched < offset) {
+                            matched++;
+                            continue;
+                        }
+
+                        if (photos.length() >= limit) {
+                            hasMore = true;
+                            matched++;
+                            continue;
+                        }
+
                         String thumb = thumbBase64(Uri.parse(u), 300);
                         if (thumb == null) continue;
 
@@ -1052,12 +1382,14 @@ public class WatermarkNativePlugin extends Plugin {
                         item.put("note", note);
                         item.put("time", time);
                         photos.put(item);
-                        count++;
+                        matched++;
                     }
                 } catch (Throwable ignored) {}
 
                 JSObject ret = new JSObject();
                 ret.put("photos", photos);
+                ret.put("total", matched);
+                ret.put("hasMore", hasMore);
                 call.resolve(ret);
             }
         });

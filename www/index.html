@@ -20,37 +20,34 @@
     <div id="focusRing"></div>
     <div id="zoomBadge" hidden>1.0x</div>
     <div id="hud">
+      <div class="hud-left">
+        <button id="btnOrient" class="hud-btn hud-icon-btn" type="button" aria-label="切换横竖屏">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 0 0-9-9 9 9 0 0 0-6.36 2.64L3 8"/>
+            <path d="M3 3v5h5"/>
+            <path d="M3 12a9 9 0 0 0 9 9 9 9 0 0 0 6.36-2.64L21 16"/>
+            <path d="M21 21v-5h-5"/>
+          </svg>
+        </button>
+        <button id="btnFlash" class="hud-btn" type="button" hidden>闪光 关</button>
+      </div>
       <div id="status" class="status hidden"></div>
-      <button id="btnFlash" class="hud-btn" type="button" hidden>闪光 关</button>
+    </div>
+    <div id="notePill" hidden>
+      <button id="btnPillDown" class="pill-step" type="button" aria-label="备注减一">-1</button>
+      <button id="btnPillText" class="pill-text" type="button"></button>
+      <button id="btnPillUp" class="pill-step" type="button" aria-label="备注加一">+1</button>
     </div>
   </div>
 
   <div id="controls">
-    <input id="placeText" class="field" type="text" placeholder="地点（如：沈阳航空航天大学 教学楼）"
-           maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
-
-    <div class="note-row">
-      <input id="noteText" class="field" type="text" placeholder="备注（如：201）"
-             maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
-      <button id="btnStepDown" class="mini-btn step-btn" type="button" aria-label="备注数字减一">-1</button>
-      <button id="btnStep" class="mini-btn step-btn" type="button" aria-label="备注数字加一">+1</button>
-      <button id="btnHistory" class="mini-btn" type="button" aria-label="备注记录">记录</button>
-    </div>
-
-    <div id="chips">
-      <button class="chip" id="chipStyle" type="button">版式 打卡</button>
-      <button class="chip" id="chipPos" type="button">位置 左下</button>
-      <button class="chip" id="chipColor" type="button">字色 白</button>
-      <button class="chip" id="chipGeo" type="button">坐标 关</button>
-      <button class="chip" id="chipAuto" type="button">自增 关</button>
-      <button class="chip" id="chipBrand" type="button">角标 开</button>
-    </div>
-
     <div class="btn-row">
-      <button id="btnFlip" class="icon-btn" type="button" aria-label="翻转镜头">⟲</button>
-      <button id="btnShutter" class="shutter" type="button" aria-label="拍照"></button>
       <button id="btnGallery" class="icon-btn" type="button" aria-label="我的照片">
         <span class="icon-label">相册</span>
+      </button>
+      <button id="btnShutter" class="shutter" type="button" aria-label="拍照"></button>
+      <button id="btnSettings" class="icon-btn" type="button" aria-label="设置">
+        <span class="icon-label">设置</span>
       </button>
     </div>
   </div>
@@ -80,17 +77,122 @@
   </div>
 </div>
 
+<div id="settingsMask" hidden>
+  <div id="settingsSheet">
+    <div class="sheet-head">
+      <span class="sheet-title">水印与相机设置</span>
+      <button id="btnSettingsClose" class="mini-btn" type="button">完成</button>
+    </div>
+    <div class="settings-body">
+      <div class="set-group">
+        <div class="set-label">地点与备注</div>
+        <input id="placeText" class="field" type="text" placeholder="地点（如：教学楼）"
+               maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="note-row">
+          <input id="noteText" class="field" type="text" placeholder="备注（如：101）"
+                 maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button id="btnStepDown" class="mini-btn step-btn" type="button" aria-label="备注数字减一">-1</button>
+          <button id="btnStep" class="mini-btn step-btn" type="button" aria-label="备注数字加一">+1</button>
+          <button id="btnHistory" class="mini-btn" type="button" aria-label="备注记录">记录</button>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-label">水印样式</div>
+        <div id="chips">
+          <button class="chip" id="chipStyle" type="button">版式 打卡</button>
+          <button class="chip" id="chipPos" type="button">位置 左下</button>
+          <button class="chip" id="chipColor" type="button">字色 白</button>
+          <button class="chip" id="chipGeo" type="button">坐标 关</button>
+          <button class="chip" id="chipAuto" type="button">自增 关</button>
+          <button class="chip" id="chipBrand" type="button">角标 开</button>
+        </div>
+      </div>
+
+      <div class="set-group">
+        <div class="set-label">打卡标签文字</div>
+        <input id="setTagInput" class="field" type="text" maxlength="6" placeholder="默认：打卡"
+               autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="tag-presets">
+          <button class="preset-btn" type="button" data-tag="打卡">打卡</button>
+          <button class="preset-btn" type="button" data-tag="记录">记录</button>
+          <button class="preset-btn" type="button" data-tag="巡检">巡检</button>
+          <button class="preset-btn" type="button" data-tag="验收">验收</button>
+        </div>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">水印字号</span>
+        <div class="seg-group" id="setScaleGroup">
+          <button class="seg-btn" type="button" data-scale="s">小</button>
+          <button class="seg-btn" type="button" data-scale="m">中</button>
+          <button class="seg-btn" type="button" data-scale="l">大</button>
+        </div>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">时间显示秒</span>
+        <button id="btnSetSec" class="toggle-btn" type="button">关</button>
+      </div>
+
+      <div class="set-row">
+        <div class="set-col">
+          <span class="set-label">连拍直存</span>
+          <span class="set-hint">按快门直接存相册，跳过预览确认</span>
+        </div>
+        <button id="btnSetDirect" class="toggle-btn" type="button">关</button>
+      </div>
+
+      <div class="set-row">
+        <div class="set-col">
+          <span class="set-label">音量键拍照</span>
+          <span class="set-hint">取景时按音量加/减键当快门</span>
+        </div>
+        <button id="btnSetVol" class="toggle-btn" type="button">开</button>
+      </div>
+
+      <div class="set-row">
+        <span class="set-label">当前镜头</span>
+        <button id="btnFlip" class="toggle-btn" type="button">后置</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="gallery" hidden>
   <div class="gallery-head">
     <button id="btnGalleryBack" class="mini-btn" type="button">返回</button>
     <span id="galleryTitle" class="sheet-title">我的照片</span>
-    <button id="btnGallerySelect" class="mini-btn" type="button" hidden>选择</button>
+    <div class="gallery-head-right">
+      <button id="btnGalleryImport" class="mini-btn" type="button">导入</button>
+      <button id="btnGallerySelect" class="mini-btn" type="button" hidden>选择</button>
+    </div>
+  </div>
+  <div id="gallerySearchRow">
+    <input id="gallerySearch" class="search-field" type="search" placeholder="按地点或备注筛选…"
+           maxlength="30" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button id="btnSearchClear" class="search-clear" type="button" hidden>×</button>
   </div>
   <div id="galleryGrid"></div>
   <div id="galleryEmpty" class="gallery-empty" hidden>还没有拍过照片</div>
   <div id="galleryBar" hidden>
     <button id="btnGalleryAll" class="ghost" type="button">全选</button>
+    <button id="btnGalleryCollage" class="primary" type="button" disabled>拼图</button>
     <button id="btnGalleryDelete" class="danger-btn" type="button" disabled>删除</button>
+  </div>
+</div>
+
+<input id="importInput" type="file" accept="image/*" hidden>
+
+<div id="collageMask" hidden>
+  <div id="collageBox">
+    <div class="confirm-title">选择拼图版式</div>
+    <div class="confirm-desc">会把选中的照片合成一张高清拼图，支持直接保存或发微信。</div>
+    <div class="collage-choices">
+      <button id="btnCollageGrid" class="primary" type="button">两列网格</button>
+      <button id="btnCollageStack" class="primary" type="button">竖排长图</button>
+      <button id="btnCollageCancel" class="ghost" type="button">取消</button>
+    </div>
   </div>
 </div>
 

@@ -16,7 +16,20 @@
   var wmCanvas = document.getElementById('wmPreview');
   var focusRingEl = document.getElementById('focusRing');
   var zoomBadgeEl = document.getElementById('zoomBadge');
+  var btnOrient = document.getElementById('btnOrient');
   var btnFlash = document.getElementById('btnFlash');
+  var btnSettings = document.getElementById('btnSettings');
+  var notePill = document.getElementById('notePill');
+  var btnPillDown = document.getElementById('btnPillDown');
+  var btnPillText = document.getElementById('btnPillText');
+  var btnPillUp = document.getElementById('btnPillUp');
+  var btnFlip = document.getElementById('btnFlip');
+  var settingsMask = document.getElementById('settingsMask');
+  var setTagInput = document.getElementById('setTagInput');
+  var setScaleGroup = document.getElementById('setScaleGroup');
+  var btnSetSec = document.getElementById('btnSetSec');
+  var btnSetDirect = document.getElementById('btnSetDirect');
+  var btnSetVol = document.getElementById('btnSetVol');
   var shotCanvas = document.getElementById('canvas');
   var statusEl = document.getElementById('status');
   var placeInput = document.getElementById('placeText');
@@ -41,10 +54,16 @@
   var galleryEmpty = document.getElementById('galleryEmpty');
   var galleryTitle = document.getElementById('galleryTitle');
   var btnGalleryBack = document.getElementById('btnGalleryBack');
+  var btnGalleryImport = document.getElementById('btnGalleryImport');
   var btnGallerySelect = document.getElementById('btnGallerySelect');
+  var gallerySearch = document.getElementById('gallerySearch');
+  var btnSearchClear = document.getElementById('btnSearchClear');
   var galleryBar = document.getElementById('galleryBar');
   var btnGalleryAll = document.getElementById('btnGalleryAll');
+  var btnGalleryCollage = document.getElementById('btnGalleryCollage');
   var btnGalleryDelete = document.getElementById('btnGalleryDelete');
+  var importInput = document.getElementById('importInput');
+  var collageMask = document.getElementById('collageMask');
   var photoView = document.getElementById('photoView');
   var photoBig = document.getElementById('photoBig');
   var confirmMask = document.getElementById('confirmMask');
@@ -73,18 +92,30 @@
   var POS_NAME = { lb: '左下', rb: '右下', lt: '左上', rt: '右上' };
   var COLOR_NAME = { white: '白', yellow: '黄' };
 
+  var SCALE_MAP = { s: 0.84, m: 1.0, l: 1.18 };
+
   var state = {
     style: STYLES.indexOf(CFG.DEFAULT_STYLE) >= 0 ? CFG.DEFAULT_STYLE : 'bar',
     pos: POSITIONS.indexOf(CFG.DEFAULT_POS) >= 0 ? CFG.DEFAULT_POS : 'lb',
     color: COLORS.indexOf(CFG.DEFAULT_COLOR) >= 0 ? CFG.DEFAULT_COLOR : 'white',
     geo: false,
     autoStep: false,
-    brand: true
+    brand: true,
+    tag: '打卡',
+    scale: 'm',
+    showSec: false,
+    directSave: false,
+    volShutter: true
   };
+
+  function scaleFactor() {
+    return SCALE_MAP[state.scale] || 1.0;
+  }
 
   var stream = null;
   var nativeCamActive = false;
   var facing = 'environment';
+  var orientMode = 'portrait';
   var FLASH_MODES = ['off', 'auto', 'on', 'torch'];
   var FLASH_NAME = { off: '闪光 关', auto: '闪光 自动', on: '闪光 开', torch: '补光 常亮' };
   var flashMode = 'off';
@@ -92,8 +123,16 @@
   var maxZoom = 1;
   var zoomRatio = 1;
   var hasShot = false;
+  var shotIsCollage = false;
+  var nativeShotActive = false;
+  var nativeShotImg = null;
+  var nativeShotW = 0;
+  var nativeShotH = 0;
+  var nativeShotSnap = null;
+  var nativeOverlayB64 = '';
   var shotSeq = 0;
   var shotBlobPromise = null;
+  var shotB64Promise = null;
   var rawBlobPromise = null;
   var lastSaved = false;
   var busy = false;
@@ -112,6 +151,11 @@
       if (COLORS.indexOf(s.color) >= 0) state.color = s.color;
       if (typeof s.auto === 'boolean') state.autoStep = s.auto;
       if (typeof s.brand === 'boolean') state.brand = s.brand;
+      if (typeof s.tag === 'string' && s.tag.trim()) state.tag = s.tag.trim().slice(0, 6);
+      if (SCALE_MAP[s.scale]) state.scale = s.scale;
+      if (typeof s.showSec === 'boolean') state.showSec = s.showSec;
+      if (typeof s.directSave === 'boolean') state.directSave = s.directSave;
+      if (typeof s.volShutter === 'boolean') state.volShutter = s.volShutter;
     } catch (e) {}
   }
 
@@ -122,9 +166,22 @@
         pos: state.pos,
         color: state.color,
         auto: state.autoStep,
-        brand: state.brand
+        brand: state.brand,
+        tag: state.tag,
+        scale: state.scale,
+        showSec: state.showSec,
+        directSave: state.directSave,
+        volShutter: state.volShutter
       }));
     } catch (e) {}
+  }
+
+  function syncVolumeShutter() {
+    if (!isNative || !Native || typeof Native.setVolumeShutter !== 'function') return;
+    var active = !!(state.volShutter &&
+      resultEl.hidden && galleryEl.hidden && editorEl.hidden &&
+      settingsMask.hidden && historyMask.hidden && confirmMask.hidden && collageMask.hidden);
+    Native.setVolumeShutter({ enabled: active }).catch(function () {});
   }
 
   function loadInputs() {
@@ -148,7 +205,37 @@
     }, 350);
   }
 
-  /* ---------- 备注记录 ---------- */
+  function updateNotePill() {
+    if (!notePill) return;
+    var v = noteInput.value.trim();
+    if (!v) {
+      notePill.hidden = true;
+      return;
+    }
+    btnPillText.textContent = v;
+    notePill.hidden = false;
+  }
+
+  function updateOrientBtn() {
+    if (!btnOrient) return;
+    var isLand = (orientMode === 'landscape');
+    btnOrient.classList.toggle('on', isLand);
+    document.documentElement.classList.toggle('is-landscape', isLand);
+  }
+
+  function toggleOrientation() {
+    orientMode = (orientMode === 'landscape') ? 'portrait' : 'landscape';
+    updateOrientBtn();
+    if (isNative && Native && typeof Native.setOrientation === 'function') {
+      Native.setOrientation({ mode: orientMode }).then(function () {
+        setTimeout(function () {
+          syncPreviewCanvas();
+          syncNativeBounds();
+          scheduleDraw();
+        }, 280);
+      }).catch(function () {});
+    }
+  }
 
   function readHistory() {
     try {
@@ -472,13 +559,14 @@
   /* ---------- 水印内容 ---------- */
 
   function formatStamp(d) {
+    var hm = pad2(d.getHours()) + ':' + pad2(d.getMinutes()) +
+             (state.showSec ? (':' + pad2(d.getSeconds())) : '');
     if (CFG.TEXT && CFG.TEXT.dateFormat === 'iso') {
       return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
              ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
     }
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
-           ' 星期' + '日一二三四五六'.charAt(d.getDay()) +
-           ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+           ' 星期' + '日一二三四五六'.charAt(d.getDay()) + ' ' + hm;
   }
 
   function formatCoord(lat, lng) {
@@ -545,7 +633,8 @@
   }
 
   function formatClock(d) {
-    return pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) +
+           (state.showSec ? (':' + pad2(d.getSeconds())) : '');
   }
 
   /* ---------- 打卡版式 ---------- */
@@ -556,19 +645,20 @@
     var alignRight = (pos === 'rb' || pos === 'rt');
     var atTop = (pos === 'lt' || pos === 'rt');
 
-    /* 以短边为基准：横拍、竖拍的字号观感一致，横版里也不会撑得过大 */
+    /* 以短边为基准，叠加用户字号档位 */
     var S = Math.min(W, H);
+    var k = scaleFactor();
 
     var pad = Math.round(S * 0.037);
     var barW = Math.max(3, Math.round(S * 0.0055));
     var barGap = Math.round(S * 0.014);
 
-    var fsTime = Math.round(S * 0.072);
-    var fsTag = Math.round(S * 0.036);
-    var fsPlace = Math.round(S * 0.031);
-    var fsDate = Math.round(S * 0.026);
-    var fsNote = Math.round(S * 0.026);
-    var fsCoord = Math.round(S * 0.021);
+    var fsTime = Math.round(S * 0.072 * k);
+    var fsTag = Math.round(S * 0.036 * k);
+    var fsPlace = Math.round(S * 0.031 * k);
+    var fsDate = Math.round(S * 0.026 * k);
+    var fsNote = Math.round(S * 0.026 * k);
+    var fsCoord = Math.round(S * 0.021 * k);
 
     var now = curNow();
     var timeStr = formatClock(now);
@@ -582,9 +672,10 @@
     var maxTextW = W - pad * 2 - barW - barGap;
 
     /* 标签块 */
+    var tagLabel = (state.tag && state.tag.trim()) ? state.tag.trim() : '打卡';
     ctx.save();
     ctx.font = '600 ' + fsTag + 'px ' + FONT;
-    var tagTextW = ctx.measureText('打卡').width;
+    var tagTextW = ctx.measureText(tagLabel).width;
     var tagPadX = Math.round(fsTag * 0.32);
     var tagW = tagTextW + tagPadX * 2;
     var tagH = Math.round(fsTag * 1.62);
@@ -648,7 +739,7 @@
     ctx.fillStyle = '#141414';
     ctx.font = '600 ' + fsTag + 'px ' + FONT;
     ctx.textBaseline = 'middle';
-    ctx.fillText('打卡', rowLeft + tagPadX, tagTop + tagH / 2 + Math.round(fsTag * 0.04));
+    ctx.fillText(tagLabel, rowLeft + tagPadX, tagTop + tagH / 2 + Math.round(fsTag * 0.04));
     ctx.restore();
 
     ctx.save();
@@ -785,7 +876,7 @@
     if (!lines.length) return;
 
     var shortSide = Math.min(W, H);
-    var S = Math.max(9, Math.round(shortSide * 0.040));
+    var S = Math.max(9, Math.round(shortSide * 0.040 * scaleFactor()));
     var pad = Math.round(shortSide * 0.037);
     var style = state.style;
     var pos = state.pos;
@@ -949,6 +1040,27 @@
   /* ---------- 拍照 ---------- */
 
   var rawCanvas = document.createElement('canvas');
+  var overlayCanvas = document.createElement('canvas');
+
+  function buildOverlayBase64(w, h, snap) {
+    var maxSide = 1440;
+    var ow = w;
+    var oh = h;
+    if (Math.max(ow, oh) > maxSide) {
+      var r = maxSide / Math.max(ow, oh);
+      ow = Math.max(1, Math.round(ow * r));
+      oh = Math.max(1, Math.round(oh * r));
+    }
+    overlayCanvas.width = ow;
+    overlayCanvas.height = oh;
+    var octx = overlayCanvas.getContext('2d');
+    octx.clearRect(0, 0, ow, oh);
+    contentSource = snap;
+    drawWatermark(octx, ow, oh);
+    contentSource = null;
+    var url = overlayCanvas.toDataURL('image/png');
+    return url.substring(url.indexOf(',') + 1);
+  }
 
   function canvasToJpeg(canvas, quality) {
     var q = typeof quality === 'number' ? quality : JPEG_Q;
@@ -970,14 +1082,16 @@
   }
 
   function renderResultPreview() {
-    if (!hasShot || !shotCanvas.width || !shotCanvas.height) return;
+    if (!hasShot) return;
     var box = previewCanvas.parentNode;
     var bw = box.clientWidth;
     var bh = box.clientHeight;
     if (bw <= 0 || bh <= 0) return;
 
-    var sw = shotCanvas.width;
-    var sh = shotCanvas.height;
+    var sw = nativeShotActive ? (nativeShotImg ? nativeShotImg.width : nativeShotW) : shotCanvas.width;
+    var sh = nativeShotActive ? (nativeShotImg ? nativeShotImg.height : nativeShotH) : shotCanvas.height;
+    if (!sw || !sh) return;
+
     var scale = Math.min(bw / sw, bh / sh);
     var cssW = Math.max(1, Math.round(sw * scale));
     var cssH = Math.max(1, Math.round(sh * scale));
@@ -989,7 +1103,14 @@
     previewCanvas.height = Math.max(1, Math.round(cssH * dpr));
 
     var pctx = previewCanvas.getContext('2d');
-    pctx.drawImage(shotCanvas, 0, 0, previewCanvas.width, previewCanvas.height);
+    if (nativeShotActive && nativeShotImg) {
+      pctx.drawImage(nativeShotImg, 0, 0, previewCanvas.width, previewCanvas.height);
+      contentSource = nativeShotSnap;
+      drawWatermark(pctx, previewCanvas.width, previewCanvas.height);
+      contentSource = null;
+    } else if (shotCanvas.width && shotCanvas.height) {
+      pctx.drawImage(shotCanvas, 0, 0, previewCanvas.width, previewCanvas.height);
+    }
   }
 
   function finishCapture(sw, sh) {
@@ -999,54 +1120,119 @@
     ctx.drawImage(rawCanvas, 0, 0);
     drawWatermark(ctx, sw, sh);
 
-    /* 立即显示预览，不再阻塞等待两张 4K JPEG 编码 */
     var seq = ++shotSeq;
     hasShot = true;
+    shotIsCollage = false;
     lastSaved = false;
     shotBlobPromise = null;
+    shotB64Promise = null;
     rawBlobPromise = null;
+
+    /* 连拍直存模式：不弹出预览确认，直接写入相册 */
+    if (state.directSave) {
+      setBusy(true);
+      setStatus('正在直存…');
+      doSave().then(function () {
+        setBusy(false);
+        setStatus('');
+        hasShot = false;
+        shotBlobPromise = null;
+        shotB64Promise = null;
+        rawBlobPromise = null;
+        toast('已直存到相册');
+        if (state.autoStep) stepNote(1, true);
+      }).catch(function (e) {
+        setBusy(false);
+        setStatus('');
+        toast('直存失败：' + ((e && e.message) || '未知错误'), true);
+      });
+      return;
+    }
+
+    /* 立即显示预览，不再阻塞等待大图编码 */
     resultEl.hidden = false;
+    syncVolumeShutter();
     renderResultPreview();
     if (SHOW_INFO) toast(sw + '×' + sh);
 
-    /* 后台错峰编码：先编成片，完成后若用户未点重拍再编原图 */
+    /* 后台预热成片 Base64；原生 CameraX 模式下原图已由原生缓存，无需前端再编码 */
     setTimeout(function () {
       if (seq !== shotSeq || resultEl.hidden) return;
       shotBlobPromise = canvasToJpeg(shotCanvas, JPEG_Q);
-      shotBlobPromise.then(function () {
-        if (seq !== shotSeq || resultEl.hidden || rawBlobPromise) return;
-        rawBlobPromise = canvasToJpeg(rawCanvas, 0.92);
+      shotB64Promise = shotBlobPromise.then(function (blob) {
+        return blob ? blobToBase64(blob) : '';
       });
-    }, 0);
+      if (!useNativeCamera) {
+        shotBlobPromise.then(function () {
+          if (seq !== shotSeq || resultEl.hidden || rawBlobPromise) return;
+          rawBlobPromise = canvasToJpeg(rawCanvas, 0.90);
+        });
+      }
+    }, 30);
   }
 
   function capture() {
     if (busy) return;
 
-    if (useNativeCamera) {
+    if (useNativeCamera && typeof Native.saveWithOverlay === 'function') {
       if (!nativeCamActive) {
         setStatus('相机还没准备好，稍等一下再按', true);
         return;
       }
+      var snap = {
+        place: placeInput.value.trim(),
+        note: noteInput.value.trim(),
+        now: new Date()
+      };
       flash();
       haptic();
       setBusy(true);
       Native.takeNativePhoto().then(function (r) {
-        if (!r || !r.data) throw new Error('拍照数据为空');
+        if (!r || !r.preview || !r.width || !r.height) throw new Error('拍照数据为空');
+        nativeShotW = r.width;
+        nativeShotH = r.height;
+        nativeShotSnap = snap;
+        nativeOverlayB64 = buildOverlayBase64(r.width, r.height, snap);
+
+        /* 连拍直存模式：不解码预览图，直接传 ~35KB 透明水印层给原生合成落盘 */
+        if (state.directSave) {
+          return Native.saveWithOverlay({
+            overlayBase64: nativeOverlayB64,
+            fileName: fileName(),
+            place: snap.place,
+            note: snap.note,
+            time: String(snap.now.getTime()),
+            share: false,
+            skipSave: false
+          }).then(function () {
+            setBusy(false);
+            galleryLoaded = false;
+            rememberNote(snap.note);
+            toast('已直存到相册');
+            if (state.autoStep) stepNote(1, true);
+            return null;
+          });
+        }
+
         return new Promise(function (resolve, reject) {
           var img = new Image();
           img.onload = function () { resolve(img); };
-          img.onerror = function () { reject(new Error('照片解析失败')); };
-          img.src = 'data:image/jpeg;base64,' + r.data;
+          img.onerror = function () { reject(new Error('预览解析失败')); };
+          img.src = 'data:image/jpeg;base64,' + r.preview;
         });
       }).then(function (img) {
+        if (!img) return;
         setBusy(false);
-        var sw = img.width;
-        var sh = img.height;
-        rawCanvas.width = sw;
-        rawCanvas.height = sh;
-        rawCanvas.getContext('2d').drawImage(img, 0, 0);
-        finishCapture(sw, sh);
+        ++shotSeq;
+        hasShot = true;
+        shotIsCollage = false;
+        nativeShotActive = true;
+        nativeShotImg = img;
+        lastSaved = false;
+        resultEl.hidden = false;
+        syncVolumeShutter();
+        renderResultPreview();
+        if (SHOW_INFO) toast(nativeShotW + '×' + nativeShotH);
       }).catch(function (e) {
         setBusy(false);
         toast('拍照失败：' + ((e && e.message) || '未知错误'), true);
@@ -1126,6 +1312,16 @@
     return shotBlobPromise;
   }
 
+  function getShotBase64() {
+    if (!shotB64Promise) {
+      shotB64Promise = getShotBlob().then(function (blob) {
+        if (!blob) throw new Error('生成图片失败');
+        return blobToBase64(blob);
+      });
+    }
+    return shotB64Promise;
+  }
+
   function getRawBlob() {
     if (!rawBlobPromise) rawBlobPromise = canvasToJpeg(rawCanvas, 0.92);
     return rawBlobPromise;
@@ -1154,14 +1350,22 @@
     previewCanvas.width = 0;
     previewCanvas.height = 0;
     hasShot = false;
+    shotIsCollage = false;
+    nativeShotActive = false;
+    nativeShotImg = null;
+    nativeShotSnap = null;
+    nativeOverlayB64 = '';
     shotBlobPromise = null;
+    shotB64Promise = null;
     rawBlobPromise = null;
     lastSaved = false;
+    syncVolumeShutter();
     if (!isCameraRunning() && editorEl.hidden) startCamera();
   }
 
   function save() {
     if (!hasShot || busy) return;
+    var wasCollage = shotIsCollage;
     setBusy(true);
     setStatus('正在保存…');
     doSave().then(function (r) {
@@ -1169,7 +1373,7 @@
       setStatus('');
       toast((r && r.message) ? r.message : '已保存到相册');
       closeResult();
-      if (state.autoStep) stepNote(1, true);
+      if (!wasCollage && state.autoStep) stepNote(1, true);
     }).catch(function (e) {
       setBusy(false);
       setStatus('');
@@ -1177,20 +1381,40 @@
     });
   }
 
-  /* 真正落盘：先存成片（必须成功），原图随后单独补存（失败不影响照片） */
+  /* 真正落盘：原生拍照直接传几十 KB 透明水印层给原生合成；拼图/降级走原通道 */
   function doSave(name) {
     name = name || fileName();
-    var place = placeInput.value.trim();
-    var note = noteInput.value.trim();
+    if (nativeShotActive && !shotIsCollage && isNative && Native && typeof Native.saveWithOverlay === 'function') {
+      var snap = nativeShotSnap || { place: placeInput.value.trim(), note: noteInput.value.trim(), now: new Date() };
+      var overlay = nativeOverlayB64 || buildOverlayBase64(nativeShotW || 1080, nativeShotH || 1440, snap);
+      return Native.saveWithOverlay({
+        overlayBase64: overlay,
+        fileName: name,
+        place: snap.place,
+        note: snap.note,
+        time: String(snap.now.getTime()),
+        share: false,
+        skipSave: false
+      }).then(function (r) {
+        lastSaved = true;
+        galleryLoaded = false;
+        rememberNote(snap.note);
+        return r;
+      });
+    }
+
+    var place = shotIsCollage ? '' : placeInput.value.trim();
+    var note = shotIsCollage ? '拼图' : noteInput.value.trim();
 
     if (isNative && Native && typeof Native.saveImage === 'function') {
-      return getShotBlob().then(function (blob) {
-        if (!blob) throw new Error('生成图片失败');
-        return blobToBase64(blob);
-      }).then(function (b64) {
+      var useCachedRaw = !!(useNativeCamera && !shotIsCollage);
+      return getShotBase64().then(function (b64) {
+        if (!b64) throw new Error('生成图片失败');
         return Native.saveImage({
           base64: b64,
           fileName: name,
+          usePendingRaw: useCachedRaw,
+          fastReturn: useCachedRaw || shotIsCollage,
           place: place,
           note: note,
           time: String(Date.now())
@@ -1198,10 +1422,10 @@
       }).then(function (r) {
         lastSaved = true;
         galleryLoaded = false;
-        rememberNote(note);
+        if (!shotIsCollage) rememberNote(note);
 
-        /* 原图异步补存，失败就算了，只是这张暂时不能重制 */
-        if (r && r.uri) {
+        /* 仅降级 WebView 模式需要前端补存原图；原生 CameraX 已在 saveImage 内一并落盘 */
+        if (!shotIsCollage && !useCachedRaw && r && r.uri) {
           return getRawBlob().then(function (rawBlob) {
             if (!rawBlob) return null;
             return blobToBase64(rawBlob).then(function (rawB64) {
@@ -1237,7 +1461,23 @@
 
     var prep;
 
-    if (isNative && Native && typeof Native.shareImage === 'function') {
+    if (nativeShotActive && !shotIsCollage && isNative && Native && typeof Native.saveWithOverlay === 'function') {
+      var snap = nativeShotSnap || { place: placeInput.value.trim(), note: noteInput.value.trim(), now: new Date() };
+      var overlay = nativeOverlayB64 || buildOverlayBase64(nativeShotW || 1080, nativeShotH || 1440, snap);
+      prep = Native.saveWithOverlay({
+        overlayBase64: overlay,
+        fileName: name,
+        place: snap.place,
+        note: snap.note,
+        time: String(snap.now.getTime()),
+        share: true,
+        skipSave: lastSaved
+      }).then(function () {
+        lastSaved = true;
+        galleryLoaded = false;
+        rememberNote(snap.note);
+      });
+    } else if (isNative && Native && typeof Native.shareImage === 'function') {
       prep = Promise.resolve()
         .then(function () { return lastSaved ? null : doSave(name); })
         .then(function () { return getShotBlob(); })
@@ -1280,49 +1520,85 @@
   var selectMode = false;
   var selectedUris = {};
   var confirmAction = null;
+  var galleryOffset = 0;
+  var galleryTotal = 0;
+  var galleryHasMore = false;
+  var galleryLoading = false;
+  var galleryQuery = '';
+  var galleryReqSeq = 0;
+  var lastDateLabel = '';
 
   function showConfirm(title, desc, onOk) {
     confirmTitle.textContent = title;
     confirmDesc.textContent = desc;
     confirmAction = onOk;
     confirmMask.hidden = false;
+    syncVolumeShutter();
   }
 
   function closeConfirm() {
     confirmMask.hidden = true;
     confirmAction = null;
+    syncVolumeShutter();
   }
 
   function selectedList() {
     return Object.keys(selectedUris);
   }
 
+  function galleryCells() {
+    return galleryGrid.querySelectorAll('.gallery-cell');
+  }
+
+  function dateGroupLabel(ts) {
+    var n = Number(ts);
+    if (!n || isNaN(n)) return '更早';
+    var d = new Date(n);
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    var diff = Math.round((today - day) / 86400000);
+    if (diff === 0) return '今天';
+    if (diff === 1) return '昨天';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
   function updateGalleryHeader() {
-    var total = galleryGrid.children.length;
+    var cells = galleryCells();
+    var loaded = cells.length;
+    var shownTotal = Math.max(galleryTotal, loaded);
     if (selectMode) {
       var n = selectedList().length;
       btnGalleryBack.textContent = '取消';
       galleryTitle.textContent = n ? ('已选 ' + n + ' 张') : '选择照片';
+      btnGalleryImport.hidden = true;
       btnGallerySelect.hidden = true;
       galleryBar.hidden = false;
-      btnGalleryAll.textContent = (total > 0 && n === total) ? '取消全选' : '全选';
+      btnGalleryAll.textContent = (loaded > 0 && n === loaded) ? '取消全选' : '全选';
+      btnGalleryCollage.disabled = (n < 2);
+      btnGalleryCollage.textContent = (n >= 2) ? ('拼图 (' + n + ')') : '拼图';
       btnGalleryDelete.disabled = (n === 0);
       btnGalleryDelete.textContent = n ? ('删除 (' + n + ')') : '删除';
     } else {
       btnGalleryBack.textContent = '返回';
-      galleryTitle.textContent = total ? ('我的照片 (' + total + ')') : '我的照片';
-      btnGallerySelect.hidden = (total === 0);
+      galleryTitle.textContent = shownTotal ? ('我的照片 (' + shownTotal + ')') : '我的照片';
+      btnGalleryImport.hidden = false;
+      btnGallerySelect.hidden = (loaded === 0);
       galleryBar.hidden = true;
     }
-    galleryEmpty.hidden = total > 0;
-    if (total === 0) galleryEmpty.textContent = '还没有拍过照片';
+    if (!galleryLoading) {
+      galleryEmpty.hidden = loaded > 0;
+      if (loaded === 0) {
+        galleryEmpty.textContent = galleryQuery ? '没有匹配的照片' : '还没有拍过照片';
+      }
+    }
   }
 
   function setSelectMode(on) {
     selectMode = !!on;
     selectedUris = {};
     galleryEl.classList.toggle('selecting', selectMode);
-    var cells = galleryGrid.children;
+    var cells = galleryCells();
     for (var i = 0; i < cells.length; i++) {
       cells[i].classList.remove('selected');
       var mk = cells[i].querySelector('.check-mark');
@@ -1346,14 +1622,104 @@
     updateGalleryHeader();
   }
 
-  function openGallery() {
-    galleryEl.hidden = false;
-    setSelectMode(false);
+  function updateMoreHint() {
+    var old = galleryGrid.querySelector('.gallery-more');
+    if (old) old.parentNode.removeChild(old);
+    if (!galleryHasMore && !galleryLoading) return;
+    if (galleryCells().length === 0) return;
+    var el = document.createElement('div');
+    el.className = 'gallery-more';
+    el.textContent = galleryLoading ? '正在加载更多…' : '上滑加载更多';
+    galleryGrid.appendChild(el);
+  }
 
-    /* 每次都重新拉：新拍的照片才能立刻出现 */
-    galleryGrid.innerHTML = '';
-    galleryTitle.textContent = '我的照片';
-    btnGallerySelect.hidden = true;
+  function appendGalleryItems(items) {
+    var oldMore = galleryGrid.querySelector('.gallery-more');
+    if (oldMore) oldMore.parentNode.removeChild(oldMore);
+
+    items.forEach(function (it) {
+      metaMap[it.uri] = { raw: it.raw || '', place: it.place || '', note: it.note || '', time: it.time || 0 };
+
+      var label = dateGroupLabel(it.time);
+      if (label !== lastDateLabel) {
+        lastDateLabel = label;
+        var hdr = document.createElement('div');
+        hdr.className = 'gallery-date';
+        hdr.textContent = label;
+        galleryGrid.appendChild(hdr);
+      }
+
+      var cell = document.createElement('div');
+      cell.className = 'gallery-cell';
+      cell.dataset.uri = it.uri;
+      var img = document.createElement('img');
+      img.alt = '';
+      if (it.thumb) img.src = 'data:image/jpeg;base64,' + it.thumb;
+      cell.appendChild(img);
+
+      var mark = document.createElement('div');
+      mark.className = 'check-mark';
+      cell.appendChild(mark);
+
+      var t = it.time ? new Date(Number(it.time)) : null;
+      var capText = it.note || (t && !isNaN(t.getTime())
+        ? pad2(t.getHours()) + ':' + pad2(t.getMinutes())
+        : '');
+      if (capText) {
+        var cap = document.createElement('div');
+        cap.className = 'cap';
+        cap.textContent = capText;
+        cell.appendChild(cap);
+      }
+
+      /* 长按直接进入多选模式并勾选当前照片 */
+      var holdTimer = null;
+      var holdFired = false;
+      cell.addEventListener('touchstart', function () {
+        if (selectMode) return;
+        holdFired = false;
+        holdTimer = setTimeout(function () {
+          holdFired = true;
+          setSelectMode(true);
+          toggleCellSelect(cell, it.uri);
+          haptic();
+        }, 420);
+      }, { passive: true });
+      cell.addEventListener('touchmove', function () {
+        clearTimeout(holdTimer);
+      }, { passive: true });
+      cell.addEventListener('touchend', function () {
+        clearTimeout(holdTimer);
+      }, { passive: true });
+      cell.addEventListener('touchcancel', function () {
+        clearTimeout(holdTimer);
+      }, { passive: true });
+
+      cell.addEventListener('click', function () {
+        if (holdFired) { holdFired = false; return; }
+        if (selectMode) {
+          toggleCellSelect(cell, it.uri);
+        } else {
+          showPhoto(it.uri);
+        }
+      });
+      galleryGrid.appendChild(cell);
+    });
+  }
+
+  function loadGalleryPage(reset) {
+    if (reset) {
+      galleryOffset = 0;
+      galleryTotal = 0;
+      galleryHasMore = false;
+      lastDateLabel = '';
+      metaMap = {};
+      galleryGrid.innerHTML = '';
+      galleryEmpty.hidden = false;
+      galleryEmpty.textContent = '正在读取…';
+    } else if (galleryLoading || !galleryHasMore) {
+      return;
+    }
 
     if (!isNative || !Native || typeof Native.listPhotos !== 'function') {
       galleryEmpty.hidden = false;
@@ -1361,79 +1727,51 @@
       return;
     }
 
-    galleryEmpty.hidden = false;
-    galleryEmpty.textContent = '正在读取…';
+    var reqId = ++galleryReqSeq;
+    galleryLoading = true;
+    updateMoreHint();
 
-    Native.listPhotos().then(function (r) {
+    Native.listPhotos({
+      offset: galleryOffset,
+      limit: 30,
+      query: galleryQuery
+    }).then(function (r) {
+      if (reqId !== galleryReqSeq) return;
+      galleryLoading = false;
       var items = (r && r.photos) || [];
+      galleryTotal = (r && typeof r.total === 'number') ? r.total : (galleryOffset + items.length);
+      galleryHasMore = !!(r && r.hasMore);
+      galleryOffset += items.length;
       galleryLoaded = true;
-      metaMap = {};
 
-      items.forEach(function (it) {
-        metaMap[it.uri] = { raw: it.raw || '', place: it.place || '', note: it.note || '', time: it.time || 0 };
-
-        var cell = document.createElement('div');
-        cell.className = 'gallery-cell';
-        cell.dataset.uri = it.uri;
-        var img = document.createElement('img');
-        img.alt = '';
-        if (it.thumb) img.src = 'data:image/jpeg;base64,' + it.thumb;
-        cell.appendChild(img);
-
-        var mark = document.createElement('div');
-        mark.className = 'check-mark';
-        cell.appendChild(mark);
-
-        var t = it.time ? new Date(Number(it.time)) : null;
-        var capText = it.note || (t && !isNaN(t.getTime())
-          ? pad2(t.getMonth() + 1) + '/' + pad2(t.getDate()) + ' ' + pad2(t.getHours()) + ':' + pad2(t.getMinutes())
-          : '');
-        if (capText) {
-          var cap = document.createElement('div');
-          cap.className = 'cap';
-          cap.textContent = capText;
-          cell.appendChild(cap);
-        }
-
-        /* 长按直接进入多选模式并勾选当前照片 */
-        var holdTimer = null;
-        var holdFired = false;
-        cell.addEventListener('touchstart', function () {
-          if (selectMode) return;
-          holdFired = false;
-          holdTimer = setTimeout(function () {
-            holdFired = true;
-            setSelectMode(true);
-            toggleCellSelect(cell, it.uri);
-            haptic();
-          }, 420);
-        }, { passive: true });
-        cell.addEventListener('touchmove', function () {
-          clearTimeout(holdTimer);
-        }, { passive: true });
-        cell.addEventListener('touchend', function () {
-          clearTimeout(holdTimer);
-        }, { passive: true });
-        cell.addEventListener('touchcancel', function () {
-          clearTimeout(holdTimer);
-        }, { passive: true });
-
-        cell.addEventListener('click', function () {
-          if (holdFired) { holdFired = false; return; }
-          if (selectMode) {
-            toggleCellSelect(cell, it.uri);
-          } else {
-            showPhoto(it.uri);
-          }
-        });
-        galleryGrid.appendChild(cell);
-      });
-
+      appendGalleryItems(items);
       updateGalleryHeader();
+      updateMoreHint();
     }).catch(function (e) {
-      galleryEmpty.hidden = false;
-      galleryEmpty.textContent = '读取失败：' + ((e && e.message) || '未知错误');
+      if (reqId !== galleryReqSeq) return;
+      galleryLoading = false;
+      if (galleryCells().length === 0) {
+        galleryEmpty.hidden = false;
+        galleryEmpty.textContent = '读取失败：' + ((e && e.message) || '未知错误');
+      }
+      updateMoreHint();
     });
+  }
+
+  function openGallery() {
+    galleryEl.hidden = false;
+    syncVolumeShutter();
+    setSelectMode(false);
+    galleryQuery = '';
+    gallerySearch.value = '';
+    btnSearchClear.hidden = true;
+    loadGalleryPage(true);
+  }
+
+  function closeGallery() {
+    setSelectMode(false);
+    galleryEl.hidden = true;
+    syncVolumeShutter();
   }
 
   function showPhoto(uri) {
@@ -1448,6 +1786,17 @@
     });
   }
 
+  function cleanupEmptyDateHeaders() {
+    var nodes = Array.prototype.slice.call(galleryGrid.children);
+    for (var i = 0; i < nodes.length; i++) {
+      if (!nodes[i].classList.contains('gallery-date')) continue;
+      var next = nodes[i + 1];
+      if (!next || !next.classList.contains('gallery-cell')) {
+        galleryGrid.removeChild(nodes[i]);
+      }
+    }
+  }
+
   function removeCellsByUris(uris) {
     var map = {};
     for (var i = 0; i < uris.length; i++) {
@@ -1455,17 +1804,149 @@
       delete metaMap[uris[i]];
       delete selectedUris[uris[i]];
     }
-    var cells = galleryGrid.children;
+    var cells = galleryCells();
+    var removed = 0;
     for (var j = cells.length - 1; j >= 0; j--) {
       if (cells[j].dataset && map[cells[j].dataset.uri]) {
         galleryGrid.removeChild(cells[j]);
+        removed++;
       }
     }
-    if (galleryGrid.children.length === 0 && selectMode) {
+    galleryTotal = Math.max(0, galleryTotal - removed);
+    galleryOffset = Math.max(0, galleryOffset - removed);
+    cleanupEmptyDateHeaders();
+    if (galleryCells().length === 0 && selectMode) {
       setSelectMode(false);
     } else {
       updateGalleryHeader();
     }
+  }
+
+  /* ---------- 相册多选拼图 ---------- */
+
+  function loadImageFromUri(uri) {
+    return Native.getPhotoData({ uri: uri }).then(function (r) {
+      if (!r || !r.data) throw new Error('读不到照片');
+      return new Promise(function (resolve, reject) {
+        var img = new Image();
+        img.onload = function () { resolve(img); };
+        img.onerror = function () { reject(new Error('照片解析失败')); };
+        img.src = 'data:image/jpeg;base64,' + r.data;
+      });
+    });
+  }
+
+  function buildCollage(mode) {
+    collageMask.hidden = true;
+    var uris = selectedList();
+    if (uris.length < 2) return;
+    if (uris.length > 9) {
+      toast('单次最多拼 9 张照片');
+      return;
+    }
+    if (!isNative || !Native || typeof Native.getPhotoData !== 'function') {
+      toast('当前环境不支持拼图');
+      return;
+    }
+
+    setBusy(true);
+    setStatus('正在拼图…');
+
+    var imgs = [];
+    var chain = Promise.resolve();
+    uris.forEach(function (u) {
+      chain = chain.then(function () {
+        return loadImageFromUri(u).then(function (img) { imgs.push(img); });
+      });
+    });
+
+    chain.then(function () {
+      var gap = 12;
+      var pad = 12;
+      var ctx;
+      if (mode === 'stack') {
+        /* 竖排长图：完整保留每张画面与水印 */
+        var colW = 1280;
+        var heights = [];
+        var totalH = pad;
+        for (var i = 0; i < imgs.length; i++) {
+          var h = Math.max(1, Math.round(colW * (imgs[i].height / imgs[i].width)));
+          heights.push(h);
+          totalH += h + (i < imgs.length - 1 ? gap : pad);
+        }
+        shotCanvas.width = colW + pad * 2;
+        shotCanvas.height = totalH;
+        ctx = shotCanvas.getContext('2d');
+        ctx.fillStyle = '#111111';
+        ctx.fillRect(0, 0, shotCanvas.width, shotCanvas.height);
+        var y = pad;
+        for (var j = 0; j < imgs.length; j++) {
+          ctx.drawImage(imgs[j], pad, y, colW, heights[j]);
+          y += heights[j] + gap;
+        }
+      } else {
+        /* 两列网格 */
+        var cols = 2;
+        var rows = Math.ceil(imgs.length / cols);
+        var cellW = 780;
+        var ratio = (imgs[0].width > imgs[0].height) ? (3 / 4) : (4 / 3);
+        var cellH = Math.round(cellW * ratio);
+        shotCanvas.width = pad * 2 + cellW * cols + gap * (cols - 1);
+        shotCanvas.height = pad * 2 + cellH * rows + gap * (rows - 1);
+        ctx = shotCanvas.getContext('2d');
+        ctx.fillStyle = '#111111';
+        ctx.fillRect(0, 0, shotCanvas.width, shotCanvas.height);
+
+        for (var k = 0; k < imgs.length; k++) {
+          var rIdx = Math.floor(k / cols);
+          var cIdx = k % cols;
+          var x = pad + cIdx * (cellW + gap);
+          /* 最后一行仅剩一张时居中 */
+          if (rIdx === rows - 1 && imgs.length % cols === 1) {
+            x = Math.round((shotCanvas.width - cellW) / 2);
+          }
+          var cy = pad + rIdx * (cellH + gap);
+          var im = imgs[k];
+          var srcR = im.width / im.height;
+          var dstR = cellW / cellH;
+          var sx = 0, sy = 0, sw = im.width, sh = im.height;
+          if (srcR > dstR) {
+            sw = Math.round(im.height * dstR);
+            sx = Math.round((im.width - sw) / 2);
+          } else {
+            sh = Math.round(im.width / dstR);
+            sy = Math.round((im.height - sh) / 2);
+          }
+          ctx.drawImage(im, sx, sy, sw, sh, x, cy, cellW, cellH);
+        }
+      }
+
+      setBusy(false);
+      setStatus('');
+      closeGallery();
+
+      var seq = ++shotSeq;
+      hasShot = true;
+      shotIsCollage = true;
+      lastSaved = false;
+      shotBlobPromise = null;
+      shotB64Promise = null;
+      rawBlobPromise = null;
+      resultEl.hidden = false;
+      syncVolumeShutter();
+      renderResultPreview();
+      setTimeout(function () {
+        if (seq !== shotSeq || resultEl.hidden) return;
+        shotBlobPromise = canvasToJpeg(shotCanvas, JPEG_Q);
+        shotB64Promise = shotBlobPromise.then(function (blob) {
+          return blob ? blobToBase64(blob) : '';
+        });
+      }, 30);
+    }).catch(function (e) {
+      setBusy(false);
+      setStatus('');
+      toast('拼图失败：' + ((e && e.message) || '未知错误'), true);
+    });
   }
 
   function deleteCurrentPhoto() {
@@ -1516,7 +1997,54 @@
 
   var editImg = null;
   var editRawName = '';
+  var editFromImport = false;
   var editFallbackTime = new Date();
+
+  function openEditorWithImage(img, opts) {
+    stopCamera();
+    editImg = img;
+    editRawName = (opts && opts.rawName) || '';
+    editFromImport = !!(opts && opts.fromImport);
+    editFallbackTime = (opts && opts.time) || new Date();
+
+    editPlace.value = (opts && opts.place) || '';
+    editNote.value = (opts && opts.note) || '';
+    editTime.value = toLocalInput(editFallbackTime);
+
+    editorEl.hidden = false;
+    syncVolumeShutter();
+    renderEdit();
+  }
+
+  function openImportFile(file) {
+    if (!file) return;
+    setStatus('正在载入照片…');
+    var fr = new FileReader();
+    fr.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        setStatus('');
+        closeGallery();
+        openEditorWithImage(img, {
+          rawName: '',
+          fromImport: true,
+          place: placeInput.value.trim(),
+          note: noteInput.value.trim(),
+          time: file.lastModified ? new Date(file.lastModified) : new Date()
+        });
+      };
+      img.onerror = function () {
+        setStatus('');
+        toast('无法解析这张图片', true);
+      };
+      img.src = String(fr.result);
+    };
+    fr.onerror = function () {
+      setStatus('');
+      toast('读取图片失败', true);
+    };
+    fr.readAsDataURL(file);
+  }
 
   function toLocalInput(d) {
     return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
@@ -1546,18 +2074,14 @@
       var img = new Image();
       img.onload = function () {
         setStatus('');
-        stopCamera();
-        editImg = img;
-        editRawName = meta.raw;
         var ts = Number(meta.time);
-        editFallbackTime = (ts && !isNaN(ts)) ? new Date(ts) : new Date();
-
-        editPlace.value = meta.place || '';
-        editNote.value = meta.note || '';
-        editTime.value = toLocalInput(editFallbackTime);
-
-        editorEl.hidden = false;
-        renderEdit();
+        openEditorWithImage(img, {
+          rawName: meta.raw,
+          fromImport: false,
+          place: meta.place || '',
+          note: meta.note || '',
+          time: (ts && !isNaN(ts)) ? new Date(ts) : new Date()
+        });
       };
       img.onerror = function () {
         setStatus('');
@@ -1616,6 +2140,8 @@
     editCanvas.height = 0;
     editImg = null;
     editRawName = '';
+    editFromImport = false;
+    syncVolumeShutter();
     if (!isCameraRunning() && resultEl.hidden) startCamera();
   }
 
@@ -1625,15 +2151,32 @@
     setStatus('正在生成…');
 
     var c = editContent();
+    var outName = fileName();
 
-    /* 按原图分辨率重新合成，不缩水 */
-    shotCanvas.width = editImg.width;
-    shotCanvas.height = editImg.height;
+    /* 按原图分辨率重新合成，超大图限制最长边 2560 防内存溢出 */
+    var sw = editImg.width;
+    var sh = editImg.height;
+    var maxSide = 2560;
+    if (Math.max(sw, sh) > maxSide) {
+      var ratio = maxSide / Math.max(sw, sh);
+      sw = Math.max(1, Math.round(sw * ratio));
+      sh = Math.max(1, Math.round(sh * ratio));
+    }
+
+    shotCanvas.width = sw;
+    shotCanvas.height = sh;
     var ctx = shotCanvas.getContext('2d');
-    ctx.drawImage(editImg, 0, 0);
+    ctx.drawImage(editImg, 0, 0, sw, sh);
     contentSource = c;
-    drawWatermark(ctx, shotCanvas.width, shotCanvas.height);
+    drawWatermark(ctx, sw, sh);
     contentSource = null;
+
+    var saveRawNeeded = editFromImport;
+    if (saveRawNeeded) {
+      rawCanvas.width = sw;
+      rawCanvas.height = sh;
+      rawCanvas.getContext('2d').drawImage(editImg, 0, 0, sw, sh);
+    }
 
     canvasToJpeg(shotCanvas, JPEG_Q).then(function (blob) {
       if (!blob) throw new Error('生成失败');
@@ -1642,11 +2185,21 @@
       return Native.saveImage({
         base64: b64,
         rawRef: editRawName,
-        fileName: fileName(),
+        fileName: outName,
         place: c.place,
         note: c.note,
         time: String(c.now.getTime())
       });
+    }).then(function (r) {
+      if (saveRawNeeded && r && r.uri && typeof Native.saveRaw === 'function') {
+        return canvasToJpeg(rawCanvas, 0.92).then(function (rb) {
+          if (!rb) return null;
+          return blobToBase64(rb).then(function (rawB64) {
+            return Native.saveRaw({ base64: rawB64, uri: r.uri, fileName: outName });
+          });
+        }).catch(function () { return null; });
+      }
+      return null;
     }).then(function () {
       setBusy(false);
       setStatus('');
@@ -1683,24 +2236,57 @@
 
   document.getElementById('btnShutter').addEventListener('click', capture);
 
-  document.getElementById('btnFlip').addEventListener('click', function () {
+  btnFlip.addEventListener('click', function () {
     facing = facing === 'environment' ? 'user' : 'environment';
+    renderSettingsUI();
     startCamera();
   });
+
+  if (btnOrient) {
+    btnOrient.addEventListener('click', function (e) {
+      e.stopPropagation();
+      toggleOrientation();
+    });
+  }
+
+  if (notePill) {
+    notePill.addEventListener('click', function (e) { e.stopPropagation(); });
+    btnPillDown.addEventListener('click', function (e) {
+      e.stopPropagation();
+      stepNote(-1, false);
+    });
+    btnPillUp.addEventListener('click', function (e) {
+      e.stopPropagation();
+      stepNote(1, false);
+    });
+    btnPillText.addEventListener('click', function (e) {
+      e.stopPropagation();
+      openSettings();
+      setTimeout(function () { noteInput.focus(); }, 120);
+    });
+  }
 
   document.getElementById('btnGallery').addEventListener('click', openGallery);
   btnGalleryBack.addEventListener('click', function () {
     if (selectMode) {
       setSelectMode(false);
     } else {
-      galleryEl.hidden = true;
+      closeGallery();
     }
+  });
+  btnGalleryImport.addEventListener('click', function () {
+    importInput.value = '';
+    importInput.click();
+  });
+  importInput.addEventListener('change', function () {
+    var f = importInput.files && importInput.files[0];
+    if (f) openImportFile(f);
   });
   btnGallerySelect.addEventListener('click', function () {
     setSelectMode(true);
   });
   btnGalleryAll.addEventListener('click', function () {
-    var cells = galleryGrid.children;
+    var cells = galleryCells();
     var allSelected = (cells.length > 0 && selectedList().length === cells.length);
     selectedUris = {};
     for (var i = 0; i < cells.length; i++) {
@@ -1717,6 +2303,32 @@
     }
     updateGalleryHeader();
   });
+  btnGalleryCollage.addEventListener('click', function () {
+    var n = selectedList().length;
+    if (n < 2) return;
+    if (n > 9) {
+      toast('单次最多拼 9 张照片');
+      return;
+    }
+    collageMask.hidden = false;
+    syncVolumeShutter();
+  });
+  document.getElementById('btnCollageGrid').addEventListener('click', function () {
+    buildCollage('grid');
+  });
+  document.getElementById('btnCollageStack').addEventListener('click', function () {
+    buildCollage('stack');
+  });
+  document.getElementById('btnCollageCancel').addEventListener('click', function () {
+    collageMask.hidden = true;
+    syncVolumeShutter();
+  });
+  collageMask.addEventListener('click', function (e) {
+    if (e.target === collageMask) {
+      collageMask.hidden = true;
+      syncVolumeShutter();
+    }
+  });
   btnGalleryDelete.addEventListener('click', function () {
     var n = selectedList().length;
     if (!n) return;
@@ -1727,15 +2339,140 @@
     );
   });
 
+  var searchTimer = null;
+  gallerySearch.addEventListener('input', function () {
+    var q = gallerySearch.value.trim();
+    btnSearchClear.hidden = !q;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(function () {
+      galleryQuery = q;
+      setSelectMode(false);
+      loadGalleryPage(true);
+    }, 220);
+  });
+  btnSearchClear.addEventListener('click', function () {
+    gallerySearch.value = '';
+    btnSearchClear.hidden = true;
+    galleryQuery = '';
+    setSelectMode(false);
+    loadGalleryPage(true);
+  });
+
+  galleryGrid.addEventListener('scroll', function () {
+    if (galleryLoading || !galleryHasMore) return;
+    if (galleryGrid.scrollTop + galleryGrid.clientHeight >= galleryGrid.scrollHeight - 260) {
+      loadGalleryPage(false);
+    }
+  });
+
+  /* ---------- 设置抽屉 ---------- */
+
+  function renderSettingsUI() {
+    setTagInput.value = state.tag || '打卡';
+    var presets = document.querySelectorAll('.preset-btn');
+    for (var i = 0; i < presets.length; i++) {
+      presets[i].classList.toggle('on', presets[i].dataset.tag === state.tag);
+    }
+    var segs = setScaleGroup.querySelectorAll('.seg-btn');
+    for (var j = 0; j < segs.length; j++) {
+      segs[j].classList.toggle('on', segs[j].dataset.scale === state.scale);
+    }
+    btnSetSec.textContent = state.showSec ? '开' : '关';
+    btnSetSec.classList.toggle('on', state.showSec);
+    btnSetDirect.textContent = state.directSave ? '开' : '关';
+    btnSetDirect.classList.toggle('on', state.directSave);
+    btnSetVol.textContent = state.volShutter ? '开' : '关';
+    btnSetVol.classList.toggle('on', state.volShutter);
+    if (btnFlip) {
+      btnFlip.textContent = (facing === 'user') ? '前置' : '后置';
+      btnFlip.classList.toggle('on', facing === 'user');
+    }
+  }
+
+  function openSettings() {
+    renderSettingsUI();
+    settingsMask.hidden = false;
+    syncVolumeShutter();
+  }
+
+  function closeSettings() {
+    settingsMask.hidden = true;
+    syncVolumeShutter();
+  }
+
+  btnSettings.addEventListener('click', function (e) {
+    e.stopPropagation();
+    openSettings();
+  });
+  document.getElementById('btnSettingsClose').addEventListener('click', closeSettings);
+  settingsMask.addEventListener('click', function (e) {
+    if (e.target === settingsMask) closeSettings();
+  });
+
+  setTagInput.addEventListener('input', function () {
+    state.tag = setTagInput.value.trim().slice(0, 6) || '打卡';
+    saveState();
+    renderSettingsUI();
+    scheduleDraw();
+  });
+
+  var presetBtns = document.querySelectorAll('.preset-btn');
+  for (var pi = 0; pi < presetBtns.length; pi++) {
+    presetBtns[pi].addEventListener('click', function () {
+      state.tag = this.dataset.tag || '打卡';
+      saveState();
+      renderSettingsUI();
+      scheduleDraw();
+    });
+  }
+
+  var segBtns = setScaleGroup.querySelectorAll('.seg-btn');
+  for (var si = 0; si < segBtns.length; si++) {
+    segBtns[si].addEventListener('click', function () {
+      var sc = this.dataset.scale;
+      if (!SCALE_MAP[sc]) return;
+      state.scale = sc;
+      saveState();
+      renderSettingsUI();
+      scheduleDraw();
+    });
+  }
+
+  btnSetSec.addEventListener('click', function () {
+    state.showSec = !state.showSec;
+    saveState();
+    renderSettingsUI();
+    scheduleDraw();
+  });
+
+  btnSetDirect.addEventListener('click', function () {
+    state.directSave = !state.directSave;
+    saveState();
+    renderSettingsUI();
+    toast(state.directSave ? '已开启连拍直存：按下快门直接存相册' : '已关闭连拍直存');
+  });
+
+  btnSetVol.addEventListener('click', function () {
+    state.volShutter = !state.volShutter;
+    saveState();
+    renderSettingsUI();
+    syncVolumeShutter();
+  });
+
   document.getElementById('btnHistory').addEventListener('click', function () {
     renderHistory();
     historyMask.hidden = false;
+    syncVolumeShutter();
   });
   document.getElementById('btnHistoryClose').addEventListener('click', function () {
     historyMask.hidden = true;
+    syncVolumeShutter();
   });
   historyMask.addEventListener('click', function (e) {
-    if (e.target === historyMask) historyMask.hidden = true;
+    if (e.target === historyMask) {
+      historyMask.hidden = true;
+      syncVolumeShutter();
+    }
   });
 
   document.getElementById('btnStepDown').addEventListener('click', function () { stepNote(-1, false); });
@@ -1826,6 +2563,7 @@
   });
 
   function onInput() {
+    updateNotePill();
     scheduleDraw();
     saveInputsSoon();
   }
@@ -1908,7 +2646,7 @@
 
   stageEl.addEventListener('click', function (e) {
     if (!useNativeCamera || !nativeCamActive || pinchActive) return;
-    if (e.target === btnFlash) return;
+    if (e.target === btnFlash || e.target === btnOrient || (notePill && notePill.contains(e.target))) return;
     var r = stageEl.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     var lx = e.clientX - r.left;
@@ -1962,6 +2700,8 @@
   if (AppPlugin && typeof AppPlugin.addListener === 'function') {
     AppPlugin.addListener('backButton', function () {
       if (!confirmMask.hidden) { closeConfirm(); return; }
+      if (!collageMask.hidden) { collageMask.hidden = true; syncVolumeShutter(); return; }
+      if (!settingsMask.hidden) { closeSettings(); return; }
       if (!editorEl.hidden) { closeEditor(); return; }
 
       if (!photoView.hidden) {
@@ -1972,10 +2712,10 @@
 
       if (!galleryEl.hidden) {
         if (selectMode) { setSelectMode(false); return; }
-        galleryEl.hidden = true;
+        closeGallery();
         return;
       }
-      if (!historyMask.hidden) { historyMask.hidden = true; return; }
+      if (!historyMask.hidden) { historyMask.hidden = true; syncVolumeShutter(); return; }
       if (!resultEl.hidden) { closeResult(); return; }
 
       if (Date.now() - lastBackAt < 2000) {
@@ -1983,6 +2723,14 @@
       } else {
         lastBackAt = Date.now();
         toast('再按一次退出');
+      }
+    });
+  }
+
+  if (isNative && Native && typeof Native.addListener === 'function') {
+    Native.addListener('volumeShutter', function () {
+      if (resultEl.hidden && galleryEl.hidden && editorEl.hidden && settingsMask.hidden && historyMask.hidden) {
+        capture();
       }
     });
   }
@@ -2000,6 +2748,9 @@
     loadState();
     loadInputs();
     updateChips();
+    updateNotePill();
+    updateOrientBtn();
+    syncVolumeShutter();
     setStatus('正在启动相机…');
 
     var ask = (isNative && Native && typeof Native.ensurePermissions === 'function')

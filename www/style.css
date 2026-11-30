@@ -73,7 +73,7 @@ html.native-cam #video {
 #zoomBadge {
   position: absolute;
   left: 50%;
-  bottom: 14px;
+  top: calc(env(safe-area-inset-top) + 48px);
   transform: translateX(-50%);
   padding: 4px 12px;
   font-size: 13px;
@@ -86,6 +86,58 @@ html.native-cam #video {
 }
 
 #zoomBadge[hidden] { display: none; }
+
+#notePill {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: 82%;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: rgba(0, 0, 0, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 999px;
+  backdrop-filter: blur(6px);
+}
+
+#notePill[hidden] { display: none; }
+
+.pill-step {
+  flex: 0 0 auto;
+  min-width: 38px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.pill-step:active { background: rgba(255, 255, 255, 0.32); }
+
+.pill-text {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 180px;
+  padding: 0 10px;
+  height: 30px;
+  border: none;
+  background: transparent;
+  color: #f7d046;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
 
 #video {
   position: absolute;
@@ -121,8 +173,13 @@ html.native-cam #video {
   pointer-events: none;
 }
 
+.hud-left {
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
 .hud-btn {
-  margin-left: auto;
   flex: 0 0 auto;
   padding: 6px 12px;
   font-size: 12px;
@@ -133,6 +190,15 @@ html.native-cam #video {
   border-radius: 999px;
   pointer-events: auto;
   cursor: pointer;
+}
+
+.hud-icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .hud-btn[hidden] { display: none; }
@@ -159,7 +225,7 @@ html.native-cam #video {
 
 #controls {
   flex: 0 0 auto;
-  padding: 12px 16px calc(env(safe-area-inset-bottom) + 16px);
+  padding: 16px 24px calc(env(safe-area-inset-bottom) + 18px);
   background: #000;
 }
 
@@ -247,8 +313,7 @@ html.native-cam #video {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px;
-  margin-top: 12px;
+  padding: 0 12px;
 }
 
 .shutter {
@@ -333,7 +398,7 @@ html.native-cam #video {
   background: rgba(0, 0, 0, 0.55);
   display: flex;
   align-items: flex-end;
-  z-index: 30;
+  z-index: 42;
 }
 
 #historyMask[hidden] { display: none; }
@@ -432,7 +497,232 @@ html.native-cam #video {
 
 .gallery-head .mini-btn {
   height: 34px;
-  min-width: 60px;
+  min-width: 54px;
+  padding: 0 10px;
+}
+
+.gallery-head-right {
+  display: flex;
+  gap: 6px;
+}
+
+#gallerySearchRow {
+  position: relative;
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.search-field {
+  width: 100%;
+  padding: 8px 34px 8px 12px;
+  font-size: 14px;
+  font-family: inherit;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+  outline: none;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.search-field::placeholder { color: rgba(255, 255, 255, 0.45); }
+
+.search-clear {
+  position: absolute;
+  right: 16px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-clear[hidden] { display: none; }
+
+.gallery-date {
+  grid-column: 1 / -1;
+  padding: 10px 8px 4px;
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+}
+
+.gallery-more {
+  grid-column: 1 / -1;
+  padding: 14px 8px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+  text-align: center;
+}
+
+#settingsMask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: flex-end;
+  z-index: 35;
+}
+
+#settingsMask[hidden] { display: none; }
+
+#settingsSheet {
+  width: 100%;
+  max-height: 86%;
+  display: flex;
+  flex-direction: column;
+  background: #141414;
+  border-radius: 18px 18px 0 0;
+  padding-bottom: calc(env(safe-area-inset-bottom) + 16px);
+}
+
+.settings-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 4px 16px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.set-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.set-col {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.set-label {
+  font-size: 14px;
+  color: #fff;
+}
+
+.set-hint {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.5);
+}
+
+.tag-presets {
+  display: flex;
+  gap: 8px;
+}
+
+.preset-btn {
+  flex: 1;
+  padding: 6px 0;
+  font-size: 12.5px;
+  font-family: inherit;
+  color: rgba(255, 255, 255, 0.88);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.preset-btn.on {
+  color: #0b0b0b;
+  background: #f2d14b;
+  border-color: #f2d14b;
+}
+
+.seg-group {
+  display: flex;
+  gap: 6px;
+}
+
+.seg-btn {
+  min-width: 44px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-family: inherit;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.seg-btn.on {
+  color: #0b0b0b;
+  background: #f2d14b;
+  border-color: #f2d14b;
+}
+
+.toggle-btn {
+  min-width: 62px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-family: inherit;
+  color: rgba(255, 255, 255, 0.85);
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.toggle-btn.on {
+  color: #0b0b0b;
+  background: #f2d14b;
+  border-color: #f2d14b;
+}
+
+#collageMask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 55;
+}
+
+#collageMask[hidden] { display: none; }
+
+#collageBox {
+  width: 100%;
+  max-width: 300px;
+  background: #1b1b1b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 16px;
+  padding: 18px 16px 14px;
+}
+
+.collage-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.collage-choices button {
+  width: 100%;
+  padding: 12px;
+  font-size: 14px;
+  font-family: inherit;
+  border-radius: 10px;
+  border: none;
+  cursor: pointer;
 }
 
 .gallery-count {
@@ -789,65 +1079,36 @@ html.native-cam #video {
 
   #controls {
     flex: 0 0 auto;
-    width: 216px;
+    width: 96px;
     height: 100%;
-    overflow-y: auto;
-    -webkit-overflow-scrolling: touch;
-    padding: calc(env(safe-area-inset-top) + 10px) 12px calc(env(safe-area-inset-bottom) + 12px);
+    padding: calc(env(safe-area-inset-top) + 16px) 10px calc(env(safe-area-inset-bottom) + 16px);
     border-left: 1px solid rgba(255, 255, 255, 0.08);
-  }
-
-  #placeText {
-    margin-bottom: 8px;
-  }
-
-  .note-row {
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .note-row .field {
-    flex: 1 1 100%;
-  }
-
-  .note-row .mini-btn {
-    flex: 1 1 0;
-    height: 34px;
-    padding: 0 8px;
-  }
-
-  #chips {
-    gap: 5px;
-    margin-top: 8px;
-  }
-
-  .chip {
-    flex: 1 1 45%;
-    font-size: 11.5px;
-    padding: 6px 4px;
-  }
-
-  #placeText, #noteText {
-    font-size: 13.5px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .btn-row {
-    margin-top: 10px;
-    padding: 0 4px;
+    flex-direction: column-reverse;
+    justify-content: space-evenly;
+    height: 100%;
+    width: 100%;
+    padding: 0;
+    margin-top: 0;
   }
 
   .shutter {
-    width: 58px;
-    height: 58px;
+    width: 62px;
+    height: 62px;
   }
 
   .icon-btn {
-    width: 42px;
-    height: 42px;
+    width: 46px;
+    height: 46px;
   }
 
   .icon-label {
-    font-size: 11px;
+    font-size: 12px;
   }
 
   #hud {
