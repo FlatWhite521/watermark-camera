@@ -14,10 +14,16 @@
   var stageEl = document.getElementById('stage');
   var video = document.getElementById('video');
   var wmCanvas = document.getElementById('wmPreview');
+  var gridOverlay = document.getElementById('gridOverlay');
   var focusRingEl = document.getElementById('focusRing');
   var zoomBadgeEl = document.getElementById('zoomBadge');
+  var splashMask = document.getElementById('splashMask');
   var btnOrient = document.getElementById('btnOrient');
   var btnFlash = document.getElementById('btnFlash');
+  var btnShutter = document.getElementById('btnShutter');
+  var btnGallery = document.getElementById('btnGallery');
+  var galleryThumbImg = document.getElementById('galleryThumbImg');
+  var galleryThumbIcon = document.getElementById('galleryThumbIcon');
   var btnSettings = document.getElementById('btnSettings');
   var notePill = document.getElementById('notePill');
   var btnPillDown = document.getElementById('btnPillDown');
@@ -28,6 +34,7 @@
   var setTagInput = document.getElementById('setTagInput');
   var setScaleGroup = document.getElementById('setScaleGroup');
   var btnSetSec = document.getElementById('btnSetSec');
+  var btnSetGrid = document.getElementById('btnSetGrid');
   var btnSetDirect = document.getElementById('btnSetDirect');
   var btnSetVol = document.getElementById('btnSetVol');
   var shotCanvas = document.getElementById('canvas');
@@ -85,10 +92,10 @@
 
   /* ---------- 状态 ---------- */
 
-  var STYLES = ['punch', 'bar', 'banner', 'card'];
+  var STYLES = ['punch', 'bar', 'banner', 'card', 'frame'];
   var POSITIONS = ['lb', 'rb', 'lt', 'rt'];
   var COLORS = ['white', 'yellow'];
-  var STYLE_NAME = { punch: '打卡', bar: '竖线', banner: '通栏', card: '卡片' };
+  var STYLE_NAME = { punch: '打卡', bar: '竖线', banner: '通栏', card: '卡片', frame: '白框' };
   var POS_NAME = { lb: '左下', rb: '右下', lt: '左上', rt: '右上' };
   var COLOR_NAME = { white: '白', yellow: '黄' };
 
@@ -104,6 +111,7 @@
     tag: '打卡',
     scale: 'm',
     showSec: false,
+    grid: false,
     directSave: false,
     volShutter: true
   };
@@ -154,6 +162,7 @@
       if (typeof s.tag === 'string' && s.tag.trim()) state.tag = s.tag.trim().slice(0, 6);
       if (SCALE_MAP[s.scale]) state.scale = s.scale;
       if (typeof s.showSec === 'boolean') state.showSec = s.showSec;
+      if (typeof s.grid === 'boolean') state.grid = s.grid;
       if (typeof s.directSave === 'boolean') state.directSave = s.directSave;
       if (typeof s.volShutter === 'boolean') state.volShutter = s.volShutter;
     } catch (e) {}
@@ -170,10 +179,61 @@
         tag: state.tag,
         scale: state.scale,
         showSec: state.showSec,
+        grid: state.grid,
         directSave: state.directSave,
         volShutter: state.volShutter
       }));
     } catch (e) {}
+  }
+
+  function applyCameraIndicators() {
+    if (gridOverlay) gridOverlay.hidden = !state.grid;
+    if (btnShutter) btnShutter.classList.toggle('direct-on', !!state.directSave);
+  }
+
+  function setGalleryThumb(b64) {
+    if (!galleryThumbImg || !galleryThumbIcon || !btnGallery) return;
+    if (b64) {
+      galleryThumbImg.src = 'data:image/jpeg;base64,' + b64;
+      galleryThumbImg.hidden = false;
+      galleryThumbIcon.hidden = true;
+      btnGallery.classList.add('has-thumb');
+    } else {
+      galleryThumbImg.removeAttribute('src');
+      galleryThumbImg.hidden = true;
+      galleryThumbIcon.hidden = false;
+      btnGallery.classList.remove('has-thumb');
+    }
+  }
+
+  function refreshLatestThumb() {
+    if (!isNative || !Native || typeof Native.listPhotos !== 'function') return;
+    Native.listPhotos({ offset: 0, limit: 1, query: '' }).then(function (r) {
+      var list = (r && r.photos) || [];
+      setGalleryThumb(list.length && list[0].thumb ? list[0].thumb : '');
+    }).catch(function () {});
+  }
+
+  function openSheet(mask) {
+    if (!mask) return;
+    mask.hidden = false;
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        mask.classList.add('open');
+      });
+    });
+    syncVolumeShutter();
+  }
+
+  function closeSheet(mask) {
+    if (!mask || mask.hidden) return;
+    mask.classList.remove('open');
+    setTimeout(function () {
+      if (!mask.classList.contains('open')) {
+        mask.hidden = true;
+        syncVolumeShutter();
+      }
+    }, 200);
   }
 
   function syncVolumeShutter() {
@@ -300,7 +360,7 @@
       row.addEventListener('click', function () {
         noteInput.value = it.text;
         onInput();
-        historyMask.hidden = true;
+        closeSheet(historyMask);
       });
 
       historyList.appendChild(row);
@@ -414,10 +474,30 @@
     return useNativeCamera ? nativeCamActive : !!stream;
   }
 
+  var FLASH_SVG = {
+    off: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" opacity="0.45"/><line x1="3" y1="3" x2="21" y2="21"/></svg>',
+    auto: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L4 13h6l-1 9 8-11h-6l1-9z"/><text x="16.5" y="21" font-size="8" font-weight="700" fill="currentColor" stroke="none">A</text></svg>',
+    on: '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z"/></svg>',
+    torch: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>'
+  };
+
   function updateFlashBtn() {
     if (!btnFlash) return;
-    btnFlash.textContent = FLASH_NAME[flashMode] || '闪光 关';
+    btnFlash.innerHTML = FLASH_SVG[flashMode] || FLASH_SVG.off;
     btnFlash.classList.toggle('on', flashMode !== 'off');
+  }
+
+  var splashDismissed = false;
+  function dismissSplash() {
+    if (splashDismissed || !splashMask) return;
+    splashDismissed = true;
+    splashMask.classList.add('out');
+    setTimeout(function () {
+      if (splashMask && splashMask.parentNode) {
+        splashMask.parentNode.removeChild(splashMask);
+      }
+      splashMask = null;
+    }, 300);
   }
 
   function getStageBounds() {
@@ -471,10 +551,12 @@
         syncPreviewCanvas();
         scheduleDraw();
         setTimeout(syncNativeBounds, 120);
+        setTimeout(dismissSplash, 80);
       }).catch(function (err) {
         nativeCamActive = false;
         document.documentElement.classList.remove('native-cam');
         setStatus((err && err.message) || '相机启动失败', true);
+        dismissSplash();
       });
       return;
     }
@@ -821,9 +903,88 @@
     }
   }
 
+  /* ---------- 白框版式（徕卡/影展风格底部信息栏） ---------- */
+
+  function drawFrame(ctx, W, H) {
+    var S = Math.min(W, H);
+    var k = scaleFactor();
+    var barH = Math.round(S * 0.145 * k);
+    var padX = Math.round(S * 0.042);
+    var topY = H - barH;
+
+    var now = curNow();
+    var timeStr = formatClock(now);
+    var dateStr = formatDateDot(now);
+    var place = curPlace();
+    var note = curNote();
+    var coord = (state.geo && geo.lat !== null) ? formatCoord(geo.lat, geo.lng) : '';
+
+    ctx.save();
+    ctx.fillStyle = (state.color === 'yellow') ? '#FFFBF0' : '#FFFFFF';
+    ctx.fillRect(0, topY, W, barH);
+
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.08)';
+    ctx.fillRect(0, topY, W, Math.max(1, Math.round(S * 0.0018)));
+
+    var fsTime = Math.round(S * 0.044 * k);
+    var fsDate = Math.round(S * 0.021 * k);
+    var fsPlace = Math.round(S * 0.028 * k);
+    var fsNote = Math.round(S * 0.022 * k);
+
+    /* 右侧：时间 + 日期 */
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#141414';
+    ctx.font = '600 ' + fsTime + 'px ' + FONT;
+    var timeW = ctx.measureText(timeStr).width;
+    ctx.fillText(timeStr, W - padX, topY + barH * 0.37);
+
+    ctx.fillStyle = '#666666';
+    ctx.font = '400 ' + fsDate + 'px ' + FONT;
+    var dateW = ctx.measureText(dateStr).width;
+    ctx.fillText(dateStr, W - padX, topY + barH * 0.72);
+
+    var rightBlockW = Math.max(timeW, dateW);
+    var leftMaxW = Math.max(60, W - padX * 2 - rightBlockW - Math.round(S * 0.04));
+
+    /* 左侧：地点 + 备注标签/坐标 */
+    ctx.textAlign = 'left';
+    var titleText = place || (state.brand ? '水印相机' : '');
+    if (titleText) {
+      ctx.fillStyle = '#141414';
+      ctx.font = '600 ' + fsPlace + 'px ' + FONT;
+      var tLines = wrapText(ctx, titleText, leftMaxW);
+      var shownTitle = tLines[0] + (tLines.length > 1 ? '…' : '');
+      var titleY = (note || coord) ? (topY + barH * 0.35) : (topY + barH * 0.5);
+      ctx.fillText(shownTitle, padX, titleY);
+    }
+
+    var subX = padX;
+    var subY = titleText ? (topY + barH * 0.72) : (topY + barH * 0.5);
+    if (note) {
+      ctx.font = '600 ' + fsNote + 'px ' + FONT;
+      var nw = Math.min(ctx.measureText(note).width, leftMaxW - 12);
+      var qx = Math.round(fsNote * 0.32);
+      var qh = Math.round(fsNote * 1.42);
+      ctx.fillStyle = '#F7D046';
+      roundRect(ctx, subX, subY - qh / 2, nw + qx * 2, qh, Math.round(fsNote * 0.22));
+      ctx.fill();
+      ctx.fillStyle = '#141414';
+      ctx.fillText(note, subX + qx, subY + Math.round(fsNote * 0.03), leftMaxW - qx * 2);
+      subX += nw + qx * 2 + Math.round(fsNote * 0.5);
+    }
+
+    if (coord && subX < padX + leftMaxW - 40) {
+      ctx.fillStyle = '#777777';
+      ctx.font = '400 ' + Math.round(fsDate * 0.9) + 'px ' + FONT;
+      ctx.fillText(coord, subX, subY, Math.max(40, padX + leftMaxW - subX));
+    }
+    ctx.restore();
+  }
+
   /* 右下角品牌角标：竖线 + 两条横杠 + 名字 */
   function drawBrandMark(ctx, W, H) {
-    if (!state.brand) return;
+    if (!state.brand || state.style === 'frame') return;
 
     var S = Math.min(W, H);
     var pad = Math.round(S * 0.037);
@@ -869,6 +1030,10 @@
   function drawBody(ctx, W, H) {
     if (state.style === 'punch') {
       drawPunch(ctx, W, H);
+      return;
+    }
+    if (state.style === 'frame') {
+      drawFrame(ctx, W, H);
       return;
     }
 
@@ -1208,6 +1373,7 @@
             setBusy(false);
             galleryLoaded = false;
             rememberNote(snap.note);
+            if (r.preview) setGalleryThumb(r.preview);
             toast('已直存到相册');
             if (state.autoStep) stepNote(1, true);
             return null;
@@ -1399,6 +1565,7 @@
         lastSaved = true;
         galleryLoaded = false;
         rememberNote(snap.note);
+        setTimeout(refreshLatestThumb, 450);
         return r;
       });
     }
@@ -1820,6 +1987,7 @@
     } else {
       updateGalleryHeader();
     }
+    refreshLatestThumb();
   }
 
   /* ---------- 相册多选拼图 ---------- */
@@ -2367,6 +2535,12 @@
 
   /* ---------- 设置抽屉 ---------- */
 
+  function setSwitchUI(el, on) {
+    if (!el) return;
+    el.classList.toggle('on', !!on);
+    el.setAttribute('aria-checked', on ? 'true' : 'false');
+  }
+
   function renderSettingsUI() {
     setTagInput.value = state.tag || '打卡';
     var presets = document.querySelectorAll('.preset-btn');
@@ -2377,12 +2551,10 @@
     for (var j = 0; j < segs.length; j++) {
       segs[j].classList.toggle('on', segs[j].dataset.scale === state.scale);
     }
-    btnSetSec.textContent = state.showSec ? '开' : '关';
-    btnSetSec.classList.toggle('on', state.showSec);
-    btnSetDirect.textContent = state.directSave ? '开' : '关';
-    btnSetDirect.classList.toggle('on', state.directSave);
-    btnSetVol.textContent = state.volShutter ? '开' : '关';
-    btnSetVol.classList.toggle('on', state.volShutter);
+    setSwitchUI(btnSetSec, state.showSec);
+    setSwitchUI(btnSetGrid, state.grid);
+    setSwitchUI(btnSetDirect, state.directSave);
+    setSwitchUI(btnSetVol, state.volShutter);
     if (btnFlip) {
       btnFlip.textContent = (facing === 'user') ? '前置' : '后置';
       btnFlip.classList.toggle('on', facing === 'user');
@@ -2391,13 +2563,11 @@
 
   function openSettings() {
     renderSettingsUI();
-    settingsMask.hidden = false;
-    syncVolumeShutter();
+    openSheet(settingsMask);
   }
 
   function closeSettings() {
-    settingsMask.hidden = true;
-    syncVolumeShutter();
+    closeSheet(settingsMask);
   }
 
   btnSettings.addEventListener('click', function (e) {
@@ -2445,10 +2615,20 @@
     scheduleDraw();
   });
 
+  if (btnSetGrid) {
+    btnSetGrid.addEventListener('click', function () {
+      state.grid = !state.grid;
+      saveState();
+      renderSettingsUI();
+      applyCameraIndicators();
+    });
+  }
+
   btnSetDirect.addEventListener('click', function () {
     state.directSave = !state.directSave;
     saveState();
     renderSettingsUI();
+    applyCameraIndicators();
     toast(state.directSave ? '已开启连拍直存：按下快门直接存相册' : '已关闭连拍直存');
   });
 
@@ -2461,17 +2641,14 @@
 
   document.getElementById('btnHistory').addEventListener('click', function () {
     renderHistory();
-    historyMask.hidden = false;
-    syncVolumeShutter();
+    openSheet(historyMask);
   });
   document.getElementById('btnHistoryClose').addEventListener('click', function () {
-    historyMask.hidden = true;
-    syncVolumeShutter();
+    closeSheet(historyMask);
   });
   historyMask.addEventListener('click', function (e) {
     if (e.target === historyMask) {
-      historyMask.hidden = true;
-      syncVolumeShutter();
+      closeSheet(historyMask);
     }
   });
 
@@ -2577,6 +2754,7 @@
       e.stopPropagation();
       flashMode = nextIn(FLASH_MODES, flashMode);
       updateFlashBtn();
+      toast(FLASH_NAME[flashMode] || '闪光 关');
       if (useNativeCamera && typeof Native.setFlashMode === 'function') {
         Native.setFlashMode({ mode: flashMode }).catch(function () {});
       }
@@ -2646,7 +2824,10 @@
 
   stageEl.addEventListener('click', function (e) {
     if (!useNativeCamera || !nativeCamActive || pinchActive) return;
-    if (e.target === btnFlash || e.target === btnOrient || (notePill && notePill.contains(e.target))) return;
+    if (e.target === btnFlash || e.target === btnOrient ||
+        (btnFlash && btnFlash.contains(e.target)) ||
+        (btnOrient && btnOrient.contains(e.target)) ||
+        (notePill && notePill.contains(e.target))) return;
     var r = stageEl.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     var lx = e.clientX - r.left;
@@ -2715,7 +2896,7 @@
         closeGallery();
         return;
       }
-      if (!historyMask.hidden) { historyMask.hidden = true; syncVolumeShutter(); return; }
+      if (!historyMask.hidden) { closeSheet(historyMask); return; }
       if (!resultEl.hidden) { closeResult(); return; }
 
       if (Date.now() - lastBackAt < 2000) {
@@ -2750,6 +2931,8 @@
     updateChips();
     updateNotePill();
     updateOrientBtn();
+    applyCameraIndicators();
+    refreshLatestThumb();
     syncVolumeShutter();
     setStatus('正在启动相机…');
 
@@ -2760,6 +2943,8 @@
     ask.then(function () {
       startCamera();
     });
+    /* 兜底 1.2 秒淡出，避免权限弹框或降级环境卡住遮罩 */
+    setTimeout(dismissSplash, 1200);
   }
 
   boot();
